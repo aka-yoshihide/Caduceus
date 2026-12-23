@@ -59,6 +59,13 @@ export async function chatCompletion(
   }
   const temp = temperature ?? provider.temperature;
   if (typeof temp === "number") body.temperature = temp;
+  if (typeof provider.maxTokens === "number") body.max_tokens = provider.maxTokens;
+  if (typeof provider.topP === "number") body.top_p = provider.topP;
+  if (typeof provider.topK === "number") body.top_k = provider.topK;
+  if (typeof provider.presencePenalty === "number") body.presence_penalty = provider.presencePenalty;
+  if (typeof provider.frequencyPenalty === "number") body.frequency_penalty = provider.frequencyPenalty;
+  if (Array.isArray(provider.stop) && provider.stop.length) body.stop = provider.stop;
+  if (typeof provider.seed === "number") body.seed = provider.seed;
 
   let res: Response;
   try {
@@ -70,6 +77,7 @@ export async function chatCompletion(
         // OpenRouter asks for these; harmless everywhere else.
         "x-title": "Caduceus",
         "http-referer": "https://github.com/aka-yoshihide/Caduceus",
+        ...(provider.extraHeaders ?? {}),
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(provider.timeoutMs || 120000),

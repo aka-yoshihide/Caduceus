@@ -75,11 +75,18 @@ export function parseDuckDuckGo(html: string, count: number): { title: string; u
   return results;
 }
 
-async function ddgSearch(query: string, count: number): Promise<{ results: { title: string; url: string; snippet: string }[]; note?: string }> {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+async function ddgSearch(
+  query: string,
+  count: number,
+  timeoutMs: number,
+  userAgent: string,
+  instanceUrl: string,
+): Promise<{ results: { title: string; url: string; snippet: string }[]; note?: string }> {
+  const base = String(instanceUrl || "https://html.duckduckgo.com/html/").replace(/\/+$/, "");
+  const url = `${base}/?q=${encodeURIComponent(query)}`;
   const res = await fetch(url, {
-    headers: { "user-agent": UA, accept: "text/html" },
-    signal: AbortSignal.timeout(15000),
+    headers: { "user-agent": userAgent, accept: "text/html" },
+    signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 15000)),
   });
   if (!res.ok) throw new Error(`search HTTP ${res.status}`);
   const html = await res.text();
@@ -108,7 +115,11 @@ export function registerWebTools(registry: ToolRegistry, app: App): void {
       run: async (args) => {
         const cfg = app.config.web;
         if (!cfg?.enabled || !cfg?.search?.enabled) throw new Error("web search is disabled in settings");
-        return ddgSearch(String(args["query"]), Math.min(10, Math.max(1, Number(args["count"]) || 5)));
+        const maxResults = Math.max(1, Number(cfg.search.maxResults) || 10);
+        const wanted = Math.min(maxResults, Math.max(1, Number(args["count"]) || Math.min(5, maxResults)));
+        const userAgent = String(cfg.fetch?.userAgent || UA);
+        const instanceUrl = String(cfg.search.instanceUrl || "https://html.duckduckgo.com/html/");
+        return ddgSearch(String(args["query"]), wanted, Number(cfg.search.timeoutMs) || 15000, userAgent, instanceUrl);
       },
     })
     .define("fetch_url", {
@@ -131,12 +142,13 @@ export function registerWebTools(registry: ToolRegistry, app: App): void {
         }
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("only http(s) urls are allowed");
         const res = await fetch(parsed, {
-          headers: { "user-agent": UA, accept: "text/html,application/json,text/plain,*/*" },
-          signal: AbortSignal.timeout(20000),
+          headers: { "user-agent": String(app.config.web.fetch?.userAgent || UA), accept: "text/html,application/json,text/plain,*/*" },
+          signal: AbortSignal.timeout(Math.max(1000, Number(app.config.web.fetch?.timeoutMs) || 20000)),
         });
         const type = res.headers.get("content-type") || "";
         const raw = await res.text();
-        const limit = Math.min(50000, Math.max(200, Number(args["maxChars"]) || 8000));
+        const maxChars = Math.max(200, Number(app.config.web.fetch?.maxChars) || 50000);
+        const limit = Math.min(maxChars, Math.max(200, Number(args["maxChars"]) || Math.min(8000, maxChars)));
         const text = type.includes("html") ? htmlToText(raw) : raw;
         return {
           url: res.url,

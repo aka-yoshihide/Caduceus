@@ -4,7 +4,7 @@
 import { Client } from "discord.js";
 import { loadConfig, resolveHome, type CaduceusConfig } from "./config.js";
 import type { Logger } from "./logger.js";
-import { log } from "./logger.js";
+import { createLogger } from "./logger.js";
 import { ProviderPool } from "./providers/index.js";
 import { ToolRegistry } from "./tools/registry.js";
 import { registerDiscordTools } from "./tools/discord.js";
@@ -23,7 +23,13 @@ import type { App as AppShape } from "./types.js";
 export function createApp({ home: homeOverride, log: logOverride }: { home?: string; log?: Logger } = {}): AppShape {
   const home = resolveHome(homeOverride);
   const config = loadConfig(home);
-  const theLog: Logger = logOverride ?? log;
+  let appRef: AppShape | null = null;
+  const theLog: Logger =
+    logOverride ??
+    createLogger(() => ({
+      level: appRef?.config?.logging?.level,
+      timestamps: appRef?.config?.logging?.timestamps,
+    }));
   const registry = new ToolRegistry();
 
   const app: AppShape = {
@@ -45,10 +51,14 @@ export function createApp({ home: homeOverride, log: logOverride }: { home?: str
     start,
     stop,
   } as AppShape;
+  appRef = app;
 
   app.pool = new ProviderPool({ getConfig: () => app.config, log: theLog });
   app.agent = new Agent(app);
-  app.profiles = new ProfileRuntime(app, new ProfileStore(home + "/profiles"));
+  app.profiles = new ProfileRuntime(
+    app,
+    new ProfileStore(home + "/profiles", () => Number(app.config.profiles?.maxCodeBytes) || 200000),
+  );
   app.scheduler = new Scheduler(app);
   app.mcp = new McpManager(app);
 
@@ -59,10 +69,14 @@ export function createApp({ home: homeOverride, log: logOverride }: { home?: str
   registerScheduleTools(registry, app);
 
   // Live reactions to self-configuration. MCP toggles reconnect the server;
-  // tick cadence changes restart the timer.
+  // tick cadence changes restart the timer; scheduler cadence restarts its
+  // poll loop. Everything else (providers, reasoning, discord, web, profiles)
+  // is read live on the next call.
   app.onConfigChange = (path: string) => {
     if (path.startsWith("mcp.servers.")) void app.mcp.handleConfigChange(path);
+    if (path === "mcp.requestTimeoutMs") void app.mcp.reconnectAll();
     if (path.startsWith("autonomy.")) app.restartTickLoop();
+    if (path.startsWith("scheduler.")) app.scheduler.restart();
   };
 
   function restartTickLoop(): void {

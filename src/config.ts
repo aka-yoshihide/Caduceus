@@ -1,6 +1,8 @@
 // Config lives at <CADUCEUS_HOME or ~/.caduceus>/config.json.
 // Secrets (discord token, provider api keys) can come from env vars; env always
 // wins over the file so a shared config.json never has to hold a key.
+// Every field here is described in src/settings-schema.ts so the model can
+// read, validate, change and reset any setting from chat.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +10,8 @@ import { join } from "node:path";
 export interface RetryOptions {
   baseMs?: number;
   maxMs?: number;
+  /** Fraction of the delay jittered down: 0.25 → 75–100% of computed wait. */
+  jitter?: number;
 }
 
 export interface ProviderConfig {
@@ -17,6 +21,14 @@ export interface ProviderConfig {
   model: string;
   timeoutMs?: number;
   temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  topK?: number;
+  presencePenalty?: number;
+  frequencyPenalty?: number;
+  stop?: string[];
+  seed?: number;
+  extraHeaders?: Record<string, string>;
 }
 
 export interface McpServerConfig {
@@ -25,6 +37,114 @@ export interface McpServerConfig {
   args?: string[];
   env?: Record<string, string>;
   cwd?: string;
+}
+
+export interface DiscordRestConfig {
+  apiVersion: "v10" | "v9";
+  restTimeoutMs: number;
+  restRetries: number;
+  maxRetryAfterMs: number;
+}
+
+export interface ProcessingReactionsConfig {
+  enabled: boolean;
+  processingEmoji: string;
+  doneEmoji: string;
+  errorEmoji: string;
+}
+
+export interface BotConfig {
+  prefix: string;
+  respondToPrefix: boolean;
+  respondToMention: boolean;
+  respondToDMs: boolean;
+  respondToReplies: boolean;
+  replyInThreads: boolean;
+  /** Built-in text commands (help, status, profiles, settings, provider, ping). */
+  builtins: boolean;
+  ownerId: string;
+  maxMessageChars: number;
+  processingReactions: ProcessingReactionsConfig;
+}
+
+export interface ReasoningConfig {
+  enabled: boolean;
+  /** Max characters per posted reasoning line. */
+  truncateChars: number;
+  /** Max reasoning/progress posts per second; 0 = unlimited. */
+  perSecond: number;
+  toolCalls: boolean;
+  toolResults: boolean;
+  /** Also post assistant interim text returned alongside tool calls. */
+  interimContent: boolean;
+  toolCallChars: number;
+  toolResultChars: number;
+  prefixes: {
+    reasoning: string;
+    toolCall: string;
+    toolResult: string;
+    toolError: string;
+  };
+}
+
+export interface AgentConfig {
+  toolResultChars: number;
+  toolTimeoutMs: number;
+  subAgentMaxSteps: number;
+  scheduleMaxSteps: number;
+}
+
+export interface AutonomyConfig {
+  enabled: boolean;
+  tickSeconds: number;
+  maxStepsPerMessage: number;
+  historyLimit: number;
+}
+
+export interface ProfilesConfig {
+  enabled: boolean;
+  maxActive: number;
+  maxCallsPerMinute: number;
+  maxCodeBytes: number;
+  startupTimeoutMs: number;
+  httpTimeoutMs: number;
+  httpMaxBytes: number;
+  /** Minimum interval for ctx.every in seconds. */
+  minTimerSeconds: number;
+  /** Upper bound for ctx.after and ctx.sleep in milliseconds. */
+  afterMaxMs: number;
+}
+
+export interface WebConfig {
+  enabled: boolean;
+  search: {
+    enabled: boolean;
+    maxResults: number;
+    timeoutMs: number;
+    /** Base HTML search endpoint queried with ?q=. */
+    instanceUrl: string;
+  };
+  fetch: {
+    maxChars: number;
+    timeoutMs: number;
+    userAgent: string;
+  };
+}
+
+export interface SchedulerConfig {
+  pollSeconds: number;
+  minEverySeconds: number;
+  maxSteps: number;
+}
+
+export interface LoggingConfig {
+  level: "debug" | "info" | "warn" | "error";
+  timestamps: boolean;
+}
+
+export interface McpConfig {
+  servers: Record<string, McpServerConfig>;
+  requestTimeoutMs: number;
 }
 
 export interface CaduceusConfig {
@@ -36,34 +156,29 @@ export interface CaduceusConfig {
     retry: RetryOptions;
     providers: Record<string, ProviderConfig>;
   };
-  bot: {
-    prefix: string;
-    respondToMention: boolean;
-    respondToDMs: boolean;
-    replyInThreads: boolean;
-    ownerId: string;
-  };
-  autonomy: {
-    enabled: boolean;
-    tickSeconds: number;
-    maxStepsPerMessage: number;
-    historyLimit: number;
-  };
-  profiles: {
-    enabled: boolean;
-    maxActive: number;
-    maxCallsPerMinute: number;
-  };
-  web: {
-    enabled: boolean;
-    search: { enabled: boolean };
-  };
-  mcp: { servers: Record<string, McpServerConfig> };
+  discord: DiscordRestConfig;
+  bot: BotConfig;
+  reasoning: ReasoningConfig;
+  agent: AgentConfig;
+  autonomy: AutonomyConfig;
+  profiles: ProfilesConfig;
+  web: WebConfig;
+  scheduler: SchedulerConfig;
+  logging: LoggingConfig;
+  mcp: McpConfig;
 }
 
 export function resolveHome(override?: string): string {
   return override || process.env.CADUCEUS_HOME || join(homedir(), ".caduceus");
 }
+
+const DEFAULT_PROVIDER: ProviderConfig = {
+  type: "openai-compat",
+  baseUrl: "",
+  apiKey: "",
+  model: "default",
+  timeoutMs: 120000,
+};
 
 export function defaultConfig(): CaduceusConfig {
   return {
@@ -72,15 +187,9 @@ export function defaultConfig(): CaduceusConfig {
       active: "custom",
       policy: "rotate", // "rotate" | "never-stop"
       order: ["custom", "openrouter", "openai", "ollama"],
-      retry: { baseMs: 1000, maxMs: 60000 },
+      retry: { baseMs: 1000, maxMs: 60000, jitter: 0.25 },
       providers: {
-        custom: {
-          type: "openai-compat",
-          baseUrl: "",
-          apiKey: "",
-          model: "default",
-          timeoutMs: 120000,
-        },
+        custom: { ...DEFAULT_PROVIDER },
         openrouter: {
           type: "openai-compat",
           baseUrl: "https://openrouter.ai/api/v1",
@@ -104,13 +213,53 @@ export function defaultConfig(): CaduceusConfig {
         },
       },
     },
+    discord: {
+      apiVersion: "v10",
+      restTimeoutMs: 30000,
+      restRetries: 4,
+      maxRetryAfterMs: 15000,
+    },
     bot: {
       prefix: "c!",
+      respondToPrefix: true,
       respondToMention: true,
       respondToDMs: true,
+      respondToReplies: true,
       replyInThreads: true,
-      // When set, only this Discord user's DMs and mentions reach the bot.
+      builtins: true,
+      // When set, only this Discord user's DMs and messages that summon the
+      // bot (mention, reply, prefix) reach it; its history is limited to that
+      // user and the bot's own replies.
       ownerId: "",
+      maxMessageChars: 1900,
+      processingReactions: {
+        enabled: true,
+        processingEmoji: "🟡",
+        doneEmoji: "🟢",
+        errorEmoji: "🔴",
+      },
+    },
+    reasoning: {
+      enabled: true,
+      truncateChars: 300,
+      perSecond: 5,
+      toolCalls: true,
+      toolResults: true,
+      interimContent: true,
+      toolCallChars: 250,
+      toolResultChars: 250,
+      prefixes: {
+        reasoning: "💭",
+        toolCall: "🔧",
+        toolResult: "↩",
+        toolError: "⚠",
+      },
+    },
+    agent: {
+      toolResultChars: 8000,
+      toolTimeoutMs: 30000,
+      subAgentMaxSteps: 8,
+      scheduleMaxSteps: 10,
     },
     autonomy: {
       enabled: true,
@@ -124,16 +273,44 @@ export function defaultConfig(): CaduceusConfig {
       enabled: true,
       maxActive: 8,
       maxCallsPerMinute: 120,
+      maxCodeBytes: 200000,
+      startupTimeoutMs: 5000,
+      httpTimeoutMs: 20000,
+      httpMaxBytes: 200000,
+      minTimerSeconds: 1,
+      afterMaxMs: 604800000,
     },
     web: {
       enabled: true,
-      search: { enabled: true },
+      search: {
+        enabled: true,
+        maxResults: 10,
+        timeoutMs: 15000,
+        instanceUrl: "https://html.duckduckgo.com/html/",
+      },
+      fetch: {
+        maxChars: 50000,
+        timeoutMs: 20000,
+        userAgent: "Mozilla/5.0 (compatible; Caduceus/0.1; +https://github.com/aka-yoshihide/Caduceus)",
+      },
+    },
+    scheduler: {
+      pollSeconds: 5,
+      minEverySeconds: 10,
+      maxSteps: 10,
+    },
+    logging: {
+      level: "info",
+      timestamps: true,
     },
     mcp: {
       servers: {},
+      requestTimeoutMs: 60000,
     },
   };
 }
+
+export { DEFAULT_PROVIDER };
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -190,6 +367,17 @@ export function setPath(obj: Record<string, unknown>, path: string, value: unkno
   cur[keys[keys.length - 1]] = value;
 }
 
+export function deletePath(obj: Record<string, unknown>, path: string): void {
+  const keys = path.split(".");
+  let cur: Record<string, unknown> = obj;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const next = cur[keys[i]];
+    if (!isObj(next)) return;
+    cur = next;
+  }
+  delete cur[keys[keys.length - 1]];
+}
+
 const envKeyFor = (name: string) => `${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
 const envUrlFor = (name: string) => `${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_BASE_URL`;
 
@@ -205,7 +393,15 @@ export function resolveProvider(config: CaduceusConfig, name?: string): Resolved
     apiKey: process.env[envKeyFor(providerName)] || p.apiKey || "",
     model: p.model || "",
     timeoutMs: Number(p.timeoutMs) || 120000,
-    temperature: p.temperature,
+    temperature: typeof p.temperature === "number" ? p.temperature : undefined,
+    maxTokens: typeof p.maxTokens === "number" ? p.maxTokens : undefined,
+    topP: typeof p.topP === "number" ? p.topP : undefined,
+    topK: typeof p.topK === "number" ? p.topK : undefined,
+    presencePenalty: typeof p.presencePenalty === "number" ? p.presencePenalty : undefined,
+    frequencyPenalty: typeof p.frequencyPenalty === "number" ? p.frequencyPenalty : undefined,
+    stop: Array.isArray(p.stop) ? p.stop : undefined,
+    seed: typeof p.seed === "number" ? p.seed : undefined,
+    extraHeaders: isObj(p.extraHeaders) ? (p.extraHeaders as Record<string, string>) : undefined,
   };
 }
 
@@ -217,6 +413,14 @@ export interface ResolvedProvider {
   model: string;
   timeoutMs: number;
   temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  topK?: number;
+  presencePenalty?: number;
+  frequencyPenalty?: number;
+  stop?: string[];
+  seed?: number;
+  extraHeaders?: Record<string, string>;
 }
 
 export function redact(value: unknown): unknown {

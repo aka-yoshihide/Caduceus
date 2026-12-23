@@ -78,7 +78,7 @@ export class ProviderPool {
   private async chatNeverStop(
     messages: ChatMessage[],
     opts: { tools?: ToolSpec[]; temperature?: number },
-    retry: { baseMs?: number; maxMs?: number },
+    retry: { baseMs?: number; maxMs?: number; jitter?: number },
   ): Promise<{ message: ChatMessage; usage: unknown; provider: string }> {
     const config = this.getConfig();
     const name = config.provider.active;
@@ -109,7 +109,7 @@ export class ProviderPool {
   private async chatRotate(
     messages: ChatMessage[],
     opts: { tools?: ToolSpec[]; temperature?: number },
-    retry: { baseMs?: number; maxMs?: number },
+    retry: { baseMs?: number; maxMs?: number; jitter?: number },
   ): Promise<{ message: ChatMessage; usage: unknown; provider: string }> {
     let round = 0;
     for (;;) {
@@ -170,11 +170,17 @@ export class ProviderPool {
   }
 }
 
-// Exponential backoff capped at maxMs, honoring retry-after, with equal jitter.
-export function backoff(attempt: number, retryAfterMs: number | null, retry: { baseMs?: number; maxMs?: number } = {}): number {
+// Exponential backoff capped at maxMs, honoring retry-after, with jitter
+// down to (1 - jitter) of the computed wait: jitter 0.25 → 75–100%.
+export function backoff(
+  attempt: number,
+  retryAfterMs: number | null,
+  retry: { baseMs?: number; maxMs?: number; jitter?: number } = {},
+): number {
   const base = retry.baseMs ?? 1000;
   const max = retry.maxMs ?? 60000;
+  const jitter = Math.max(0, Math.min(1, retry.jitter ?? 0.25));
   const raw = Math.min(max, base * 2 ** Math.min(attempt - 1, 12));
   const capped = retryAfterMs ? Math.min(max, Math.max(raw, retryAfterMs)) : raw;
-  return Math.round(capped * (0.75 + Math.random() * 0.25));
+  return Math.round(capped * (1 - jitter + Math.random() * jitter));
 }

@@ -21,24 +21,27 @@ import { discordRest } from "../discord/rest.js";
 import type { App } from "../types.js";
 import type { ProfileReaction, ProfileMember, ProfileInteraction } from "../profiles/runtime.js";
 
-const CHUNK = 1900;
-const PROC_EMOJI = "🟡";
-const DONE_EMOJI = "🟢";
+const DEFAULT_CHUNK = 1900;
 
 const trunc = (s: string, n: number): string => {
   const clean = String(s ?? "").replace(/\s+/g, " ").trim();
   return clean.length > n ? clean.slice(0, n) + "…" : clean;
 };
 
-function chunkText(text: string): string[] {
+function chunkSize(app: App): number {
+  return Math.max(200, Math.min(2000, Number(app.config.bot?.maxMessageChars) || DEFAULT_CHUNK));
+}
+
+function chunkText(text: string, size = DEFAULT_CHUNK): string[] {
+  const chunk = Math.max(200, Math.min(2000, size));
   const clean = (text ?? "").trim() || "(empty reply)";
-  if (clean.length <= CHUNK) return [clean];
+  if (clean.length <= chunk) return [clean];
   const out: string[] = [];
   let rest = clean;
   while (rest.length) {
-    let cut = rest.lastIndexOf("\n", CHUNK);
-    if (cut < CHUNK * 0.5) cut = rest.lastIndexOf(" ", CHUNK);
-    if (cut < CHUNK * 0.5) cut = CHUNK;
+    let cut = rest.lastIndexOf("\n", chunk);
+    if (cut < chunk * 0.5) cut = rest.lastIndexOf(" ", chunk);
+    if (cut < chunk * 0.5) cut = chunk;
     out.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
@@ -47,7 +50,13 @@ function chunkText(text: string): string[] {
 
 async function react(app: App, channelId: string, messageId: string, emoji: string): Promise<void> {
   try {
-    await discordRest(app.config.token, "PUT", `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`);
+    await discordRest(
+      app.config.token,
+      "PUT",
+      `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
+      {},
+      app.config.discord,
+    );
   } catch {
     /* missing permissions on reactions must not break processing */
   }
@@ -55,7 +64,13 @@ async function react(app: App, channelId: string, messageId: string, emoji: stri
 
 async function unreact(app: App, channelId: string, messageId: string, emoji: string): Promise<void> {
   try {
-    await discordRest(app.config.token, "DELETE", `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`);
+    await discordRest(
+      app.config.token,
+      "DELETE",
+      `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
+      {},
+      app.config.discord,
+    );
   } catch {
     /* ignore */
   }
@@ -240,6 +255,8 @@ export function createClient(app: App): Client {
   // ── message routing ─────────────────────────────────────────────────────
   client.on(Events.MessageCreate, async (message) => {
     let statusStarted = false;
+    let statusFailed = false;
+    let processingEmoji = "";
     const channelId = message.channelId;
     const messageId = message.id;
     try {
@@ -267,17 +284,26 @@ export function createClient(app: App): Client {
       const botId = client.user?.id ?? null;
       const mention = botId ? `<@${botId}>` : null;
       const mentionRaw = botId ? `<@!${botId}>` : null;
-      const isMention = Boolean(mention && (content.startsWith(mention) || content.startsWith(mentionRaw ?? "")));
+      const isMention = Boolean(
+        config.bot?.respondToMention !== false && mention &&
+          (content.startsWith(mention) || content.startsWith(mentionRaw ?? "")),
+      );
       const prefix = config.bot?.prefix || "c!";
-      const isPrefix = content.startsWith(prefix);
+      const isPrefix = config.bot?.respondToPrefix !== false && content.startsWith(prefix);
       const isDM = !message.guildId;
 
       // Reply directly to a message the bot sent = a summon, same as mention.
       let isReplyToBot = false;
       const refId = message.reference?.messageId;
-      if (!isMention && !isPrefix && refId && botId) {
+      if (!isMention && !isPrefix && refId && botId && config.bot?.respondToReplies !== false) {
         try {
-          const ref = await discordRest(config.token, "GET", `/channels/${channelId}/messages/${refId}`);
+          const ref = await discordRest(
+            config.token,
+            "GET",
+            `/channels/${channelId}/messages/${refId}`,
+            {},
+            config.discord,
+          );
           isReplyToBot = ref.ok && ref.data?.author?.id === botId;
         } catch {
           /* reference gone or unreadable */
@@ -297,10 +323,14 @@ export function createClient(app: App): Client {
         return;
       }
 
-      // Processing indicator: yellow circle while working, replaced by green
-      // circle once the reply has been sent (cleanup in finally).
-      await react(app, channelId, messageId, PROC_EMOJI);
-      statusStarted = true;
+      // Processing indicator: configurable emoji while working, swapped for
+      // the done or error emoji once the reply has been sent (cleanup in finally).
+      const reactions = config.bot?.processingReactions;
+      if (reactions?.enabled !== false) {
+        processingEmoji = reactions?.processingEmoji || "🟡";
+        await react(app, channelId, messageId, processingEmoji);
+        statusStarted = true;
+      }
 
       if (!text) {
         const p = app.pool.status();
@@ -311,28 +341,28 @@ export function createClient(app: App): Client {
         return;
       }
 
-      if (text === "help" || text.startsWith("help ")) {
+      if (config.bot?.builtins !== false && (text === "help" || text.startsWith("help "))) {
         await message.reply({ content: helpText(), allowedMentions: { parse: [] } });
         return;
       }
-      if (text === "status" || text.startsWith("status")) {
+      if (config.bot?.builtins !== false && (text === "status" || text.startsWith("status"))) {
         await message.reply({ content: statusText(app), allowedMentions: { parse: [] } });
         return;
       }
-      if (text === "profiles" || text.startsWith("profiles")) {
+      if (config.bot?.builtins !== false && (text === "profiles" || text.startsWith("profiles"))) {
         await message.reply({ content: profilesText(app), allowedMentions: { parse: [] } });
         return;
       }
-      if (text === "settings" || text.startsWith("settings")) {
+      if (config.bot?.builtins !== false && (text === "settings" || text.startsWith("settings"))) {
         const { redact } = await import("../config.js");
         await message.reply({ content: "```json\n" + JSON.stringify(redact(app.config), null, 2).slice(0, 1500) + "\n```", allowedMentions: { parse: [] } });
         return;
       }
-      if (text.startsWith("provider")) {
+      if (config.bot?.builtins !== false && text.startsWith("provider")) {
         await message.reply({ content: await providerCommand(app, text), allowedMentions: { parse: [] } });
         return;
       }
-      if (text === "ping") {
+      if (config.bot?.builtins !== false && text === "ping") {
         const ws = client.ws.ping;
         await message.reply({ content: `pong (ws ${Number.isFinite(ws) ? Math.round(ws) + "ms" : "measuring"})`, allowedMentions: { parse: [] } });
         return;
@@ -349,14 +379,35 @@ export function createClient(app: App): Client {
       );
 
       // Reasoning feed: every reasoning snippet / tool call / result goes to
-      // the channel truncated, in order, before the final reply.
+      // the channel truncated and rate-limited, in order, before the final
+      // reply. All knobs live under reasoning.* so settings_set changes them.
+      const reasoningCfg = config.reasoning || {};
+      const feedEnabled = reasoningCfg.enabled !== false;
+      const perSecond = Math.max(0, Number(reasoningCfg.perSecond) || 0);
+      const maxPostChars = chunkSize(app);
+      const reasoningChars = Math.max(40, Number(reasoningCfg.truncateChars) || 300);
+      const toolCallChars = Math.max(40, Number(reasoningCfg.toolCallChars) || 250);
+      const toolResultChars = Math.max(40, Number(reasoningCfg.toolResultChars) || 250);
+      const prefixes = reasoningCfg.prefixes || ({} as Record<string, string>);
+      const preReason = prefixes.reasoning ?? "💭";
+      const preToolCall = prefixes.toolCall ?? "🔧";
+      const preToolResult = prefixes.toolResult ?? "↩";
+      const preToolError = prefixes.toolError ?? "⚠";
+      let nextSlot = 0;
       let progressChain: Promise<void> = Promise.resolve();
       const postProgress = (line: string) => {
+        if (!feedEnabled) return;
         progressChain = progressChain.then(async () => {
+          if (perSecond > 0) {
+            const now = Date.now();
+            const wait = Math.max(0, nextSlot - now);
+            nextSlot = Math.max(now, nextSlot) + 1000 / perSecond;
+            if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+          }
           try {
             await discordRest(config.token, "POST", `/channels/${channelId}/messages`, {
-              body: { content: line.slice(0, 1900), allowed_mentions: { parse: [] } },
-            });
+              body: { content: line.slice(0, maxPostChars), allowed_mentions: { parse: [] } },
+            }, config.discord);
           } catch {
             /* progress is best-effort */
           }
@@ -370,19 +421,23 @@ export function createClient(app: App): Client {
         channel: { id: message.channelId, name: (message.channel as { name?: string }).name ?? undefined },
         onProgress: (ev) => {
           if (ev.kind === "reasoning") {
-            postProgress(`💭 ${trunc(ev.text, 300)}`);
+            if (ev.source === "interim" && reasoningCfg.interimContent === false) return;
+            postProgress(`${preReason} ${trunc(ev.text, reasoningChars)}`);
           } else if (ev.kind === "tool_call") {
-            postProgress(`🔧 ${ev.name}(${trunc(ev.arguments, 250)})`);
+            if (reasoningCfg.toolCalls === false) return;
+            postProgress(`${preToolCall} ${ev.name}(${trunc(ev.arguments, toolCallChars)})`);
           } else {
-            postProgress(`${ev.ok ? "↩" : "⚠"} ${ev.name} ${trunc(ev.preview, 250)}`);
+            if (reasoningCfg.toolResults === false) return;
+            postProgress(`${ev.ok ? preToolResult : preToolError} ${ev.name} ${trunc(ev.preview, toolResultChars)}`);
           }
         },
       });
       await progressChain;
-      for (const part of chunkText(out.text)) {
+      for (const part of chunkText(out.text, chunkSize(app))) {
         await message.reply({ content: part, allowedMentions: { parse: [] } });
       }
     } catch (err) {
+      statusFailed = true;
       app.log.error(`message handler error: ${(err as Error)?.stack ?? err}`);
       try {
         await message.reply({ content: `Handler error: ${(err as Error)?.message ?? err}`.slice(0, 1900), allowedMentions: { parse: [] } });
@@ -391,8 +446,11 @@ export function createClient(app: App): Client {
       }
     } finally {
       if (statusStarted) {
-        await unreact(app, channelId, messageId, PROC_EMOJI);
-        await react(app, channelId, messageId, DONE_EMOJI);
+        await unreact(app, channelId, messageId, processingEmoji);
+        const r = app.config.bot?.processingReactions;
+        if (r?.enabled !== false) {
+          await react(app, channelId, messageId, statusFailed ? r?.errorEmoji || "🔴" : r?.doneEmoji || "🟢");
+        }
       }
     }
   });

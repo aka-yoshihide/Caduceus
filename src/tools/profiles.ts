@@ -88,7 +88,7 @@ export function registerProfileTools(registry: ToolRegistry, app: App): void {
       run: async (args) => {
         const name = String(args["name"]);
         const code = args["code"] !== undefined ? String(args["code"]) : undefined;
-        if (code !== undefined) validateProfileCode(code);
+        if (code !== undefined) validateProfileCode(code, store().codeLimit());
         const wasActive = app.profiles.active.has(name.toLowerCase());
         if (wasActive) app.profiles.deactivate(name);
         const updated = store().update(name, {
@@ -175,7 +175,7 @@ export function registerProfileTools(registry: ToolRegistry, app: App): void {
           if (!p) throw new Error(`profile not found: ${args["name"]}`);
           src = p.code;
         }
-        validateProfileCode(src);
+        validateProfileCode(src, store().codeLimit());
         return { ok: true };
       },
     });

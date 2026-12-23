@@ -1,7 +1,8 @@
 // Sandboxed HTTP client for profiles. Everything goes through the global
 // fetch with: an absolute URL, http/https only, a per-call timeout, and a
 // response size cap. This is the single network door profiles have; the
-// registry tools remain available through ctx.tools.
+// registry tools remain available through ctx.tools. Defaults come from
+// config.profiles.httpTimeoutMs and config.profiles.httpMaxBytes.
 export interface SandboxHttpResult {
   status: number;
   headers: Record<string, string>;
@@ -12,14 +13,16 @@ export interface SandboxHttpResult {
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-const MAX_BODY = 200_000;
+const HARD_MAX_BODY = 5_000_000;
 const MAX_HEADERS = 40;
 const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_MAX_BODY = 200_000;
 
 export class SandboxHttp {
   constructor(
     private budget: { charge: (cost?: number) => void },
     private log: { warn: (...a: unknown[]) => void },
+    private limits: { timeoutMs?: number; maxBytes?: number } = {},
   ) {}
 
   private async request(
@@ -39,8 +42,10 @@ export class SandboxHttp {
     // it — keep the default open and documented.
     this.budget.charge(2);
 
-    const timeoutMs = Math.min(60000, Math.max(1000, Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS));
-    const maxBytes = Math.min(MAX_BODY, Math.max(200, Number(options.maxBytes) || MAX_BODY));
+    const defaultTimeout = Math.max(1000, Number(this.limits.timeoutMs) || DEFAULT_TIMEOUT_MS);
+    const defaultMaxBytes = Math.min(HARD_MAX_BODY, Math.max(200, Number(this.limits.maxBytes) || DEFAULT_MAX_BODY));
+    const timeoutMs = Math.min(120000, Math.max(1000, Number(options.timeoutMs) || defaultTimeout));
+    const maxBytes = Math.min(HARD_MAX_BODY, Math.max(200, Number(options.maxBytes) || defaultMaxBytes));
     const headers: Record<string, string> = {
       "user-agent": "Caduceus/0.1 (profile http)",
       ...(options.headers ?? {}),
@@ -114,6 +119,10 @@ export class SandboxHttp {
   ) => this.request(options.method ?? "GET", url, options);
 }
 
-export function createSandboxHttp(budget: { charge: (cost?: number) => void }, log: { warn: (...a: unknown[]) => void }): SandboxHttp {
-  return new SandboxHttp(budget, log);
+export function createSandboxHttp(
+  budget: { charge: (cost?: number) => void },
+  log: { warn: (...a: unknown[]) => void },
+  limits: { timeoutMs?: number; maxBytes?: number } = {},
+): SandboxHttp {
+  return new SandboxHttp(budget, log, limits);
 }

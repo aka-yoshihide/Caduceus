@@ -338,6 +338,91 @@ console.log("\nprofiles: interaction and raw gateway events reach handlers");
   check("gateway event profile deleted", d.ok && !app.profiles.active.has("gw-events"), d.error);
 }
 
+console.log("\nconfig: comprehensive settings surface + live self-modification");
+{
+  const list = await app.registry.call("settings_list", {}, {});
+  const paths = new Set(((list.result as { settings: { path: string }[] })?.settings ?? []).map((s) => s.path));
+  const required = [
+    "reasoning.enabled",
+    "reasoning.truncateChars",
+    "reasoning.perSecond",
+    "reasoning.toolCalls",
+    "reasoning.toolResults",
+    "reasoning.interimContent",
+    "reasoning.prefixes.reasoning",
+    "discord.apiVersion",
+    "discord.restTimeoutMs",
+    "discord.restRetries",
+    "discord.maxRetryAfterMs",
+    "bot.maxMessageChars",
+    "bot.processingReactions.enabled",
+    "bot.processingReactions.processingEmoji",
+    "agent.toolResultChars",
+    "agent.toolTimeoutMs",
+    "agent.subAgentMaxSteps",
+    "profiles.httpTimeoutMs",
+    "profiles.minTimerSeconds",
+    "profiles.afterMaxMs",
+    "web.search.maxResults",
+    "web.search.instanceUrl",
+    "web.fetch.maxChars",
+    "scheduler.pollSeconds",
+    "logging.level",
+    "mcp.requestTimeoutMs",
+  ];
+  const missing = required.filter((p) => !paths.has(p));
+  check("settings_list covers every tunable family", missing.length === 0, `missing: ${missing.join(", ")}`);
+  check("settings_list hides token path", !paths.has("token"), "token present");
+  const wildcard = ((list.result as { settings: { path: string }[] })?.settings ?? []).map((s) => s.path);
+  check("wildcard provider/server paths expanded", wildcard.includes("provider.providers.mock.model") && wildcard.includes("provider.providers.mock.maxTokens"), wildcard.filter((p) => p.startsWith("provider.providers.mock")).join(","));
+
+  // Writes apply live and persist with type coercion.
+  const set1 = await app.registry.call("settings_set", { path: "reasoning.perSecond", value: "12" }, {});
+  check("reasoning.perSecond set + parsed", set1.ok && app.config.reasoning.perSecond === 12, JSON.stringify(set1));
+  const set2 = await app.registry.call("settings_set", { path: "reasoning.truncateChars", value: 450 }, {});
+  check("reasoning.truncateChars set", set2.ok && app.config.reasoning.truncateChars === 450, JSON.stringify(set2));
+  const set3 = await app.registry.call("settings_set", { path: "profiles.maxCallsPerMinute", value: "500" }, {});
+  check("profiles.maxCallsPerMinute set", set3.ok && app.config.profiles.maxCallsPerMinute === 500, JSON.stringify(set3));
+  const set4 = await app.registry.call("settings_set", { path: "provider.providers.mock.stop", value: JSON.stringify(["STOP", "END"]) }, {});
+  check("array setting accepts JSON string", set4.ok && Array.isArray(app.config.provider.providers.mock.stop) && app.config.provider.providers.mock.stop!.length === 2, JSON.stringify(set4));
+  const set5 = await app.registry.call("settings_set", { path: "provider.providers.mock.extraHeaders", value: '{"x-test":"yes"}' }, {});
+  check("object setting accepts JSON string", set5.ok && (app.config.provider.providers.mock.extraHeaders as Record<string, string>)?.["x-test"] === "yes", JSON.stringify(set5));
+
+  const bad = await app.registry.call("settings_set", { path: "reasoning.perSecond", value: -5 }, {});
+  check("out-of-range value rejected", !bad.ok, JSON.stringify(bad));
+  const unknown = await app.registry.call("settings_set", { path: "does.not.exist", value: 1 }, {});
+  check("unknown path rejected", !unknown.ok, JSON.stringify(unknown));
+
+  const many = await app.registry.call("settings_set_many", {
+    changes: [
+      { path: "reasoning.toolCalls", value: false },
+      { path: "agent.subAgentMaxSteps", value: 14 },
+    ],
+  }, {});
+  check("settings_set_many applies all", many.ok && app.config.reasoning.toolCalls === false && app.config.agent.subAgentMaxSteps === 14, JSON.stringify(many));
+
+  const reset = await app.registry.call("settings_reset", { path: "reasoning.perSecond" }, {});
+  check("settings_reset restores default", reset.ok && app.config.reasoning.perSecond === 5, JSON.stringify(reset));
+
+  const getKey = await app.registry.call("settings_get", { path: "provider.providers.mock.apiKey" }, {});
+  check("settings_get masks apiKey", getKey.ok && String((getKey.result as { value: unknown }).value).startsWith("••••"), JSON.stringify(getKey));
+  const persisted = JSON.parse((await import("node:fs")).readFileSync(join(home, "config.json"), "utf8"));
+  check("new settings persisted to disk", persisted.reasoning.truncateChars === 450 && persisted.profiles.maxCallsPerMinute === 500, JSON.stringify(persisted.reasoning));
+
+  // Sampling parameters and extra headers ride the provider request body.
+  app.config.provider.active = "mock";
+  app.config.provider.policy = "rotate";
+  app.config.provider.order = ["mock"];
+  app.config.provider.providers.mock.maxTokens = 64;
+  app.config.provider.providers.mock.topP = 0.9;
+  app.config.provider.providers.mock.seed = 7;
+  requests.length = 0;
+  responder = () => defaultReply("sampled");
+  await app.pool.chat([{ role: "user", content: "hi" }], {});
+  const sent = requests[requests.length - 1]?.body as Record<string, unknown>;
+  check("provider sampling fields sent", sent?.max_tokens === 64 && sent?.top_p === 0.9 && sent?.seed === 7 && Array.isArray(sent?.stop), JSON.stringify(sent));
+}
+
 app.profiles.deactivate("tally");
 rmSync(home, { recursive: true, force: true });
 server.close();

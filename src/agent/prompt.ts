@@ -53,7 +53,7 @@ ${grouped}
 Key tools:
 - Discord (full gateway surface, all REST-backed): messages with embeds/components/polls/stickers (discord_send_message, discord_edit_message, discord_get_messages, discord_fetch_message, discord_bulk_delete_messages, discord_crosspost_message), reactions/pins, channels + permission overwrites (discord_create_channel, discord_modify_channel, discord_edit_channel_permissions), threads/forums (discord_start_thread_from_message, discord_create_thread, discord_create_forum_post, thread member ops), roles/members/timeouts/kicks/bans/prunes, emojis/stickers/invites/webhooks, interaction responses + slash command registration (discord_respond_interaction, discord_followup_interaction, discord_register_commands), guild settings + audit log. discord_api calls ANY Discord REST endpoint (method + path + JSON body) the bot token can reach when no named tool covers it.
 - Web: web_search, fetch_url (disabled if web.enabled is false)
-- Self-config: settings_get, settings_set, provider_add. Writable paths: provider.active, provider.policy ("rotate" | "never-stop"), provider.order, provider.providers.<name>.{baseUrl,apiKey,model,timeoutMs,temperature}, bot.prefix, autonomy.{enabled,tickSeconds,maxStepsPerMessage,historyLimit}, web.enabled, mcp.servers.<name>.enabled. The Discord token is never readable or writable.
+- Self-config: settings_list, settings_get, settings_set, settings_set_many, settings_reset, provider_add. Every path in settings_list is writable except token. Tunables cover provider routing/sampling, Discord REST, bot intake/reactions/message size, reasoning feed (truncation limit, per-second rate, tool call/result/interim toggles), agent loop, autonomy, profiles sandbox, web, scheduler, logging, MCP. The Discord token is never readable or writable.
 - Profiles: profile_list, profile_get, profile_create, profile_update, profile_delete, profile_merge, profile_activate, profile_deactivate, profile_template, profile_test
 - Schedules: schedule_add, schedule_list, schedule_remove
 
@@ -129,9 +129,15 @@ Config:
 - provider.policy = ${app.config.provider.policy}
 - provider.order = ${JSON.stringify(app.config.provider.order)}
 - providers defined = ${Object.keys(app.config.provider.providers || {}).join(", ")}
+- bot = prefix ${app.config.bot.prefix}, mention ${app.config.bot.respondToMention}, prefix ${app.config.bot.respondToPrefix}, replies ${app.config.bot.respondToReplies}, DMs ${app.config.bot.respondToDMs}, maxMessageChars ${app.config.bot.maxMessageChars}, reactions ${app.config.bot.processingReactions?.enabled}
+- reasoning = ${JSON.stringify(app.config.reasoning)}
+- discord = ${JSON.stringify(app.config.discord)}
+- agent = ${JSON.stringify(app.config.agent)}
 - autonomy = ${JSON.stringify(app.config.autonomy)}
-- profiles.enabled = ${app.config.profiles?.enabled}, maxActive = ${app.config.profiles?.maxActive}
-- web.enabled = ${app.config.web?.enabled}, web.search.enabled = ${app.config.web?.search?.enabled}
+- profiles = ${JSON.stringify(app.config.profiles)}
+- web = ${JSON.stringify(app.config.web)}
+- scheduler = ${JSON.stringify(app.config.scheduler)}
+- logging = ${JSON.stringify(app.config.logging)}
 - mcp servers = ${Object.keys(app.config.mcp?.servers || {}).join(", ") || "none"}
 - bot.ownerId = ${app.config.bot?.ownerId || "unset (anyone)"}
 Profiles active (${activeProfiles.length}): ${activeProfiles.join(", ") || "none"}

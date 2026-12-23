@@ -7,12 +7,12 @@ export function registerScheduleTools(registry: ToolRegistry, app: App): void {
   registry
     .define("schedule_add", {
       description:
-        "Schedule a recurring autonomous prompt. Every N seconds (min 10) Caduceus wakes with that prompt, can use every tool, and posts the reply to channelId if given.",
+        "Schedule a recurring autonomous prompt. Every N seconds (minimum from scheduler.minEverySeconds, default 10) Caduceus wakes with that prompt, can use every tool, and posts the reply to channelId if given.",
       parameters: {
         type: "object",
         properties: {
           name: { type: "string", description: "Unique schedule name." },
-          everySeconds: { type: "integer", minimum: 10, default: 300 },
+          everySeconds: { type: "integer", minimum: 1, default: 300 },
           prompt: { type: "string" },
           channelId: { type: "string", description: "Optional channel to post the reply into." },
         },

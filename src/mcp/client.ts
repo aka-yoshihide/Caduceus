@@ -35,6 +35,7 @@ export class McpClient {
       args: string[];
       env: Record<string, string>;
       cwd?: string;
+      requestTimeoutMs?: number;
       log: App["log"];
     },
   ) {}
@@ -100,10 +101,11 @@ export class McpClient {
   request(method: string, params: Record<string, unknown>): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      const timeoutMs = Math.max(1000, Number(this.opts.requestTimeoutMs) || REQUEST_TIMEOUT_MS);
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`mcp:${this.opts.name} ${method} timed out`));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer, method });
       this.send({ jsonrpc: "2.0", id, method, params });
     });
@@ -202,6 +204,7 @@ export class McpManager {
       args: def.args || [],
       env: def.env || {},
       cwd: def.cwd,
+      requestTimeoutMs: Number(this.app.config.mcp?.requestTimeoutMs) || REQUEST_TIMEOUT_MS,
       log: this.app.log,
     });
     await client.connect();
@@ -259,5 +262,11 @@ export class McpManager {
 
   closeAll(): void {
     for (const name of [...this.clients.keys()]) this.disconnect(name);
+  }
+
+  // Called from app.onConfigChange when mcp.requestTimeoutMs changes.
+  async reconnectAll(): Promise<void> {
+    for (const name of [...this.clients.keys()]) this.disconnect(name);
+    await this.connectAll();
   }
 }

@@ -76,9 +76,9 @@ export function slugify(name: unknown): string {
   return slug;
 }
 
-export function validateProfileCode(code: unknown): boolean {
+export function validateProfileCode(code: unknown, maxBytes = 200_000): boolean {
   if (typeof code !== "string" || !code.trim()) throw new Error("profile code is empty");
-  if (code.length > 200_000) throw new Error("profile code exceeds 200 KB");
+  if (code.length > maxBytes) throw new Error(`profile code exceeds ${maxBytes} bytes`);
   // Compile only — never execute here. Same wrapper the runtime uses.
   try {
     new vm.Script(`(async (ctx) => { "use strict";\n${code}\n})`, { filename: "profile-validation" });
@@ -89,8 +89,16 @@ export function validateProfileCode(code: unknown): boolean {
 }
 
 export class ProfileStore {
-  constructor(public dir: string) {
+  constructor(
+    public dir: string,
+    private maxCodeBytes: () => number = () => 200_000,
+  ) {
     mkdirSync(dir, { recursive: true });
+  }
+
+  codeLimit(): number {
+    const n = Number(this.maxCodeBytes());
+    return Number.isFinite(n) && n > 0 ? n : 200_000;
   }
 
   path(slug: string, ...rest: string[]): string {
@@ -127,7 +135,7 @@ export class ProfileStore {
   }
 
   save(slug: string, meta: ProfileMeta, code: string): void {
-    validateProfileCode(code);
+    validateProfileCode(code, this.codeLimit());
     mkdirSync(this.path(slug), { recursive: true });
     writeFileSync(this.path(slug, "profile.json"), JSON.stringify(meta, null, 2));
     writeFileSync(this.path(slug, "index.js"), code);

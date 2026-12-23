@@ -482,7 +482,7 @@ function cmdProfile(args: string[], home: string) {
 
 function cmdMcp(args: string[], home: string) {
   const config = loadConfig(home);
-  config.mcp ||= { servers: {} };
+  config.mcp ||= { servers: {}, requestTimeoutMs: 60000 };
   const [sub, name] = positional(args);
   const subL = (sub || "list").toLowerCase();
   if (subL === "list") {

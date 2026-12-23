@@ -49,7 +49,8 @@ export class Scheduler {
     const slug = slugName(name);
     const items = this.list().filter((s) => s.name !== slug);
     const now = Date.now();
-    const every = Math.max(10, Number(everySeconds) || 300);
+    const minEvery = Math.max(1, Number(this.app.config.scheduler?.minEverySeconds) || 10);
+    const every = Math.max(minEvery, Number(everySeconds) || 300);
     const item: ScheduleItem = {
       name: slug,
       everySeconds: every,
@@ -74,15 +75,23 @@ export class Scheduler {
 
   start(): void {
     if (this.timer) return;
+    const pollMs = Math.max(1, Number(this.app.config.scheduler?.pollSeconds) || 5) * 1000;
     this.timer = setInterval(() => {
       this.tick().catch((err) => this.app.log.warn(`scheduler tick error: ${(err as Error)?.message ?? err}`));
-    }, 5000);
+    }, pollMs);
     this.timer.unref?.();
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  // Called from app.onConfigChange when scheduler.* changes.
+  restart(): void {
+    const wasRunning = Boolean(this.timer);
+    this.stop();
+    if (wasRunning) this.start();
   }
 
   private async tick(): Promise<void> {
@@ -110,7 +119,7 @@ export class Scheduler {
       text: item.prompt,
       history: [],
       profileName: `schedule:${item.name}`,
-      maxSteps: 10,
+      maxSteps: Number(this.app.config.scheduler?.maxSteps) || Number(this.app.config.agent?.scheduleMaxSteps) || 10,
     });
     const text = (out?.text || "").trim();
     if (!text) return;
@@ -118,7 +127,8 @@ export class Scheduler {
       try {
         const channel = await this.app.client.channels.fetch(item.channelId);
         if (channel?.isTextBased() && "send" in channel) {
-          const chunk = text.length > 2000 ? text.slice(0, 1997) + "..." : text;
+          const cap = Math.max(200, Math.min(2000, Number(this.app.config.bot?.maxMessageChars) || 1900));
+          const chunk = text.length > cap ? text.slice(0, cap - 3) + "..." : text;
           await (channel as { send: (payload: Record<string, unknown>) => Promise<unknown> }).send({
             content: chunk,
             allowedMentions: { parse: [] },

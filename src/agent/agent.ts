@@ -9,7 +9,7 @@ import type { ChatMessage, ToolCall } from "../providers/openai-compat.js";
 const MAX_TOOL_RESULT_CHARS = 8000;
 
 export type AgentProgress =
-  | { kind: "reasoning"; text: string }
+  | { kind: "reasoning"; text: string; source: "reasoning" | "interim" }
   | { kind: "tool_call"; name: string; arguments: string }
   | { kind: "tool_result"; name: string; ok: boolean; preview: string };
 
@@ -64,9 +64,9 @@ export class Agent {
       const reasoning = typeof (message as { reasoning_content?: unknown }).reasoning_content === "string"
         ? String((message as { reasoning_content?: string }).reasoning_content)
         : "";
-      if (reasoning.trim()) await progress({ kind: "reasoning", text: reasoning.trim() });
+      if (reasoning.trim()) await progress({ kind: "reasoning", text: reasoning.trim(), source: "reasoning" });
       if (calls.length && typeof message.content === "string" && message.content.trim()) {
-        await progress({ kind: "reasoning", text: message.content.trim() });
+        await progress({ kind: "reasoning", text: message.content.trim(), source: "interim" });
       }
 
       if (!calls.length) {
@@ -94,7 +94,18 @@ export class Agent {
         if (argError) {
           envelope = { ok: false, error: argError };
         } else {
-          envelope = await app.registry.call(name, args, { source: "agent", profile: profileName || null });
+          const timeoutMs = Math.max(1000, Number(app.config.agent?.toolTimeoutMs) || 30000);
+          let timer: NodeJS.Timeout | null = null;
+          try {
+            envelope = await Promise.race([
+              app.registry.call(name, args, { source: "agent", profile: profileName || null }),
+              new Promise<{ ok: false; error: string }>((resolve) => {
+                timer = setTimeout(() => resolve({ ok: false, error: `tool timed out after ${timeoutMs}ms` }), timeoutMs);
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
         }
         toolTrace.push({ name, ok: envelope.ok, error: envelope.ok ? undefined : envelope.error });
         const resultText = toolResultToText(envelope);
@@ -108,8 +119,8 @@ export class Agent {
           role: "tool",
           tool_call_id: call.id || `call_${step}_${toolTrace.length}`,
           content:
-            resultText.length > MAX_TOOL_RESULT_CHARS
-              ? resultText.slice(0, MAX_TOOL_RESULT_CHARS) + "...(truncated)"
+            resultText.length > (Number(app.config.agent?.toolResultChars) || MAX_TOOL_RESULT_CHARS)
+              ? resultText.slice(0, Number(app.config.agent?.toolResultChars) || MAX_TOOL_RESULT_CHARS) + "...(truncated)"
               : resultText,
         });
       }

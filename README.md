@@ -137,7 +137,7 @@ Profiles are managed by tools: `profile_create`, `profile_update`, `profile_dele
 - Message fan-out — every incoming message goes to active profiles' `onMessage` handlers immediately.
 - Tick loop — every `autonomy.tickSeconds` (default 30) fires `ctx.onTick` handlers; the scheduler also checks `schedules.json` on a 5-second poll and fires due scheduled prompts.
 
-**Self-configuration.** The model can read and write its own config through tools: `settings_get`, `settings_set`, `provider_add`. Writable paths cover provider selection, policy, order, per-provider `baseUrl`/`apiKey`/`model`/`timeoutMs`/`temperature`, `bot.*`, `autonomy.*`, `profiles.*`, `web.*`, and `mcp.servers.*`. The Discord token is never readable or writable through tools. Changes persist to `config.json` and apply live (MCP toggles reconnect; tick cadence restarts its timer).
+**Self-configuration.** The model can read and change its own config through tools: `settings_list`, `settings_get`, `settings_set`, `settings_set_many`, `settings_reset`, `provider_add`. Every catalogued path in `settings_list` is writable except the Discord token: provider routing and sampling (`baseUrl`, `apiKey`, `model`, `timeoutMs`, `temperature`, `maxTokens`, `topP`, `topK`, presence/frequency penalty, `stop`, `seed`, `extraHeaders`), Discord REST version/timeouts/retries, bot intake and processing reactions, message chunk size, the reasoning feed (enabled, truncation limit, per-second rate limit, tool call/result/interim toggles, per-line truncation, prefixes), agent loop (tool result truncation, tool timeout, sub-agent/schedule step limits), autonomy, profiles sandbox (active cap, call budget, code size, startup/http timeouts, http size cap, timer bounds), web search/fetch limits and endpoints, scheduler, logging, and MCP servers. Changes validate against the catalog, persist to `config.json`, and apply live: MCP edits reconnect or re-register servers, tick and scheduler cadence changes restart their timers, logging changes take effect on the next line, and everything else is read on the next call.
 
 **Tools.** Registered by category; the live list is embedded in the system prompt on every call, including MCP tools:
 
@@ -145,7 +145,7 @@ Profiles are managed by tools: `profile_create`, `profile_update`, `profile_dele
 | --- | --- |
 | Discord | Full gateway surface over REST: guilds (`discord_list_guilds`, `discord_guild_info`, `discord_modify_guild`, `discord_audit_log`, `discord_list_voice_regions`), channels and permission overwrites (`discord_list_channels`, `discord_get_channel`, `discord_create_channel`, `discord_modify_channel`, `discord_rename_channel`, `discord_delete_channel`, `discord_edit_channel_permissions`, `discord_delete_channel_permissions`), messages (`discord_get_messages`, `discord_fetch_message`, `discord_send_message`, `discord_edit_message`, `discord_delete_message`, `discord_bulk_delete_messages`, `discord_add_reaction`, `discord_remove_reaction`, `discord_pin_message`, `discord_unpin_message`, `discord_list_pins`, `discord_crosspost_message`, `discord_trigger_typing`), interactions and slash commands (`discord_respond_interaction`, `discord_followup_interaction`, `discord_edit_interaction_response`, `discord_delete_interaction_response`, `discord_register_commands`, `discord_list_commands`, `discord_delete_command`), threads and forums (`discord_start_thread_from_message`, `discord_create_thread`, `discord_create_forum_post`, `discord_list_active_threads`, `discord_list_archived_threads`, `discord_join_thread`, `discord_leave_thread`, `discord_list_thread_members`, `discord_add_thread_member`, `discord_remove_thread_member`), roles and members (`discord_list_roles`, `discord_create_role`, `discord_edit_role`, `discord_delete_role`, `discord_add_role`, `discord_remove_role`, `discord_list_members`, `discord_member_info`, `discord_modify_member`, `discord_timeout_member`, `discord_kick_member`, `discord_ban_member`, `discord_unban_member`, `discord_list_bans`, `discord_prune_members`), emojis/stickers/invites/webhooks (`discord_list_emojis`, `discord_create_emoji`, `discord_delete_emoji`, `discord_list_stickers`, `discord_list_invites`, `discord_create_invite`, `discord_delete_invite`, `discord_list_webhooks`, `discord_create_webhook`, `discord_delete_webhook`, `discord_execute_webhook`), DMs (`discord_send_dm`), and the escape hatch `discord_api` for any REST endpoint the bot token can reach |
 | Web | `web_search` (DuckDuckGo HTML endpoint, no key), `fetch_url` (HTML stripped, capped) |
-| Self-config | `settings_get`, `settings_set`, `provider_add` |
+| Self-config | `settings_list`, `settings_get`, `settings_set`, `settings_set_many`, `settings_reset`, `provider_add` |
 | Profiles | `profile_list`, `profile_get`, `profile_create`, `profile_template`, `profile_update`, `profile_delete`, `profile_merge`, `profile_activate`, `profile_deactivate`, `profile_test` |
 | Schedules | `schedule_add`, `schedule_list`, `schedule_remove` |
 | MCP | `mcp__<server>__<tool>` for every tool an enabled connected server advertises |
@@ -163,7 +163,7 @@ Each server's tools are registered into the shared registry, so both the agent a
 **Files** (under `~/.caduceus/` or `$CADUCEUS_HOME`):
 
 ```
-config.json            token, providers, policy, bot, autonomy, profiles, web, mcp
+config.json            token, providers, routing, discord, bot, reasoning, agent, autonomy, profiles, web, scheduler, logging, mcp
 profiles/<name>/       profile.json, index.js, state.json
 schedules.json         scheduled prompts
 ```
@@ -174,7 +174,7 @@ schedules.json         scheduled prompts
 
 ## How to use
 
-Address the bot by mention, by replying to one of its messages, by DM, or with the configured prefix (default `c!`). Anything that is not a built-in command goes to the model, which sees the server context, recent channel history (limited to the owner's messages and the bot's own when `bot.ownerId` is set), the tool list, active profiles and current config. While a request is processing, the bot reacts 🟡 to the message; each reasoning snippet, tool call and tool result is posted into the channel as it happens, and the reaction becomes 🟢 once the reply is sent.
+Address the bot by mention, by replying to one of its messages, by DM, or with the configured prefix (default `c!`). Anything that is not a built-in command goes to the model, which sees the server context, recent channel history (limited to the owner's messages and the bot's own when `bot.ownerId` is set), the tool list, active profiles and current config. While a request is processing, the bot reacts 🟡 to the message (emoji and enable/disable under `bot.processingReactions`); each reasoning snippet, tool call and tool result is posted into the channel as it happens under `reasoning.*` (truncation limit, per-second rate limit, toggles, prefixes), and the reaction becomes 🟢 once the reply is sent (🔴 on error).
 
 **Things you can ask it to do** — these are examples of the tool surface, not defaults:
 
@@ -184,7 +184,7 @@ Address the bot by mention, by replying to one of its messages, by DM, or with t
 | channel layout | "Create a #projects category with two text channels and a voice channel", "Rename #old to #archive" | `discord_create_channel`, `discord_rename_channel`, `discord_delete_channel` |
 | roles | "Make a role 'Contributor' with color #2ecc71 and give it to the listed members", "Remove @Muted from this user" | `discord_list_roles`, `discord_create_role`, `discord_add_role`, `discord_remove_role` |
 | members | "Who joined this week?", "Time out this user for 30 minutes", "Kick this account" | `discord_list_members`, `discord_member_info`, `discord_timeout_member`, `discord_kick_member`, `discord_send_dm` |
-| own settings | "Switch your provider to openrouter", "Use never-stop policy", "Set your prefix to !", "Add a provider: name, baseUrl, key, model" | `settings_get`, `settings_set`, `provider_add` |
+| own settings | "Switch your provider to openrouter", "Raise reasoning to 10 posts per second and truncate at 500 chars", "Turn off tool-result posts in the reasoning feed", "Set your prefix to !", "Add a provider: name, baseUrl, key, model" | `settings_list`, `settings_get`, `settings_set`, `settings_set_many`, `settings_reset`, `provider_add` |
 | web | "Look up the latest release notes for X and post a summary", "Fetch this URL and extract the table" | `web_search`, `fetch_url` |
 | profiles | "Write a profile that does X on every message in #y, activate it, make it persistent", "Merge profile A into B", "Show me profile A's code" | `profile_*` tools |
 | recurring | "Every 10 minutes check #support and answer anything unanswered", "Every hour post a status summary" | `schedule_add` / profiles with `ctx.every` |
@@ -234,21 +234,55 @@ caduceus config                     print redacted config
     "active": "custom",
     "policy": "rotate",
     "order": ["custom", "openrouter", "openai", "ollama"],
-    "retry": { "baseMs": 1000, "maxMs": 60000 },
+    "retry": { "baseMs": 1000, "maxMs": 60000, "jitter": 0.25 },
     "providers": {
-      "custom": { "type": "openai-compat", "baseUrl": "", "apiKey": "", "model": "default", "timeoutMs": 120000 },
+      "custom": {
+        "type": "openai-compat", "baseUrl": "", "apiKey": "", "model": "default", "timeoutMs": 120000,
+        "temperature": 0.7, "maxTokens": 4096, "topP": 1, "topK": 0,
+        "presencePenalty": 0, "frequencyPenalty": 0, "stop": ["..."], "seed": 0,
+        "extraHeaders": { "x-example": "value" }
+      },
       "openrouter": { "type": "openai-compat", "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "", "model": "openai/gpt-4o-mini", "timeoutMs": 120000 },
       "openai": { "type": "openai-compat", "baseUrl": "https://api.openai.com/v1", "apiKey": "", "model": "gpt-4o-mini", "timeoutMs": 120000 },
       "ollama": { "type": "openai-compat", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "ollama", "model": "llama3.1", "timeoutMs": 300000 }
     }
   },
-  "bot": { "prefix": "c!", "respondToMention": true, "respondToDMs": true, "replyInThreads": true, "ownerId": "" },
+  "discord": { "apiVersion": "v10", "restTimeoutMs": 30000, "restRetries": 4, "maxRetryAfterMs": 15000 },
+  "bot": {
+    "prefix": "c!", "respondToPrefix": true, "respondToMention": true, "respondToDMs": true, "respondToReplies": true,
+    "replyInThreads": true, "builtins": true, "ownerId": "", "maxMessageChars": 1900,
+    "processingReactions": { "enabled": true, "processingEmoji": "🟡", "doneEmoji": "🟢", "errorEmoji": "🔴" }
+  },
+  "reasoning": {
+    "enabled": true, "truncateChars": 300, "perSecond": 5,
+    "toolCalls": true, "toolResults": true, "interimContent": true,
+    "toolCallChars": 250, "toolResultChars": 250,
+    "prefixes": { "reasoning": "💭", "toolCall": "🔧", "toolResult": "↩", "toolError": "⚠" }
+  },
+  "agent": { "toolResultChars": 8000, "toolTimeoutMs": 30000, "subAgentMaxSteps": 8, "scheduleMaxSteps": 10 },
   "autonomy": { "enabled": true, "tickSeconds": 30, "maxStepsPerMessage": 12, "historyLimit": 24 },
-  "profiles": { "enabled": true, "maxActive": 8, "maxCallsPerMinute": 120 },
-  "web": { "enabled": true, "search": { "enabled": true } },
-  "mcp": { "servers": {} }
+  "profiles": {
+    "enabled": true, "maxActive": 8, "maxCallsPerMinute": 120, "maxCodeBytes": 200000,
+    "startupTimeoutMs": 5000, "httpTimeoutMs": 20000, "httpMaxBytes": 200000,
+    "minTimerSeconds": 1, "afterMaxMs": 604800000
+  },
+  "web": {
+    "enabled": true,
+    "search": { "enabled": true, "maxResults": 10, "timeoutMs": 15000, "instanceUrl": "https://html.duckduckgo.com/html/" },
+    "fetch": { "maxChars": 50000, "timeoutMs": 20000, "userAgent": "Mozilla/5.0 (compatible; Caduceus/0.1; +https://github.com/aka-yoshihide/Caduceus)" }
+  },
+  "scheduler": { "pollSeconds": 5, "minEverySeconds": 10, "maxSteps": 10 },
+  "logging": { "level": "info", "timestamps": true },
+  "mcp": {
+    "requestTimeoutMs": 60000,
+    "servers": {
+      "fs": { "enabled": true, "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\data"], "env": {}, "cwd": "" }
+    }
+  }
 }
 ```
+
+Every field above (except `token`) is listed, validated and writable live by the model through `settings_list` / `settings_set` / `settings_set_many` / `settings_reset`. Provider-specific optional fields (`temperature`, `maxTokens`, `topP`, `topK`, penalties, `stop`, `seed`, `extraHeaders`) only appear in requests when set; `skipped` keys fall back to provider defaults. The schema, ranges and descriptions live in `src/settings-schema.ts`.
 
 Provider env overrides: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` (e.g. `OPENROUTER_API_KEY`, `CUSTOM_BASE_URL`).
 
@@ -274,7 +308,7 @@ Issues and pull requests are welcome.
 - New tools: register in `src/tools/*.ts`, write a description the model can act on, return JSON-serializable values, add a line to the README's tool table.
 - Provider behavior lives in `src/providers/`.
 - Discord actions live in `src/tools/discord.ts` so the agent and profiles share one surface.
-- Do not weaken the settings path allowlist or expose the token to tools.
+- Keep settings validation in `src/settings-schema.ts`; every writable path goes through the catalog, and the token stays unreadable and unwritable from tools.
 
 ---
 

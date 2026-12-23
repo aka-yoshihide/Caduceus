@@ -186,7 +186,10 @@ export class ProfileRuntime {
       profile: Object.freeze({ name: profile.name, slug }),
       tools,
       state,
-      http: createSandboxHttp({ charge }, runtime.log),
+      http: createSandboxHttp({ charge }, runtime.log, {
+        timeoutMs: Number(runtime.app.config.profiles?.httpTimeoutMs) || 20000,
+        maxBytes: Number(runtime.app.config.profiles?.httpMaxBytes) || 200000,
+      }),
       log: (...args: unknown[]) => runtime.log.info(`[profile:${slug}]`, ...args),
 
       // ── event hooks ────────────────────────────────────────────────────
@@ -211,7 +214,8 @@ export class ProfileRuntime {
       // ── timers ─────────────────────────────────────────────────────────
       every: (seconds: number, handler: ProfileHandler) => {
         if (typeof handler !== "function") throw new Error("every expects a function");
-        const ms = Math.max(1000, Number(seconds) * 1000 || 30000);
+        const minSeconds = Math.max(1, Number(runtime.app.config.profiles?.minTimerSeconds) || 1);
+        const ms = Math.max(minSeconds * 1000, Number(seconds) * 1000 || 30000);
         const handle = trackTimer(
           setInterval(() => {
             Promise.resolve()
@@ -223,8 +227,9 @@ export class ProfileRuntime {
       },
       after: (msOrSeconds: number, handler: ProfileHandler) => {
         if (typeof handler !== "function") throw new Error("after expects a function");
-        // Milliseconds, matching setTimeout; capped to 7 days.
-        const ms = Math.min(7 * 24 * 3600_000, Math.max(0, Number(msOrSeconds) || 0));
+        // Milliseconds, matching setTimeout; capped by profiles.afterMaxMs.
+        const cap = Math.max(1000, Number(runtime.app.config.profiles?.afterMaxMs) || 7 * 24 * 3600_000);
+        const ms = Math.min(cap, Math.max(0, Number(msOrSeconds) || 0));
         const handle = setTimeout(() => {
           instance.timers.delete(handle);
           Promise.resolve()
@@ -235,7 +240,8 @@ export class ProfileRuntime {
       },
       sleep: (ms: unknown) =>
         new Promise<void>((resolve) => {
-          const handle = setTimeout(resolve, Math.max(0, Number(ms) || 0));
+          const cap = Math.max(1000, Number(runtime.app.config.profiles?.afterMaxMs) || 7 * 24 * 3600_000);
+          const handle = setTimeout(resolve, Math.min(cap, Math.max(0, Number(ms) || 0)));
           instance.timers.add(handle);
         }),
 
@@ -256,7 +262,7 @@ export class ProfileRuntime {
           text: String(task),
           profileName: slug,
           history: [],
-          maxSteps: 8,
+          maxSteps: Number(runtime.app.config.agent?.subAgentMaxSteps) || 8,
         });
         return out.text;
       },
@@ -276,7 +282,7 @@ export class ProfileRuntime {
         // Raw Discord REST escape hatch: any endpoint the bot token reaches.
         api: async (method: string, path: string, body?: unknown, reason?: string) => {
           charge();
-          return discordRestOrThrow(runtime.app.config.token, method, String(path), { body, reason });
+          return discordRestOrThrow(runtime.app.config.token, method, String(path), { body, reason }, runtime.app.config.discord);
         },
         respond: (interactionId: string, interactionToken: string, body: Record<string, unknown>) =>
           invokeTool("discord_respond_interaction", { interactionId, interactionToken, body }),
@@ -321,7 +327,13 @@ export class ProfileRuntime {
     // never resolves still leaves handlers usable because we don't await it
     // past activation inside MessageCreate.
     try {
-      await runInSandbox({ script, name: profile.slug, ctx, timers: instance.timers });
+      await runInSandbox({
+        script,
+        name: profile.slug,
+        ctx,
+        timers: instance.timers,
+        syncTimeoutMs: Number(this.app.config.profiles?.startupTimeoutMs) || 5000,
+      });
     } catch (err) {
       instance.errors++;
       this.log.warn(`[profile:${profile.slug}] body error: ${(err as Error)?.message ?? err}`);

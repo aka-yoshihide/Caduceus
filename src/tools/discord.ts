@@ -36,7 +36,7 @@ export function registerDiscordTools(registry: ToolRegistry, app: App): void {
     return discordRestOrThrow(app.config.token, method, path, {
       body,
       reason: reason ? `[caduceus] ${reason}` : "[caduceus]",
-    });
+    }, app.config.discord);
   };
 
   const qs = (params: Record<string, unknown>): string => {
@@ -1256,6 +1256,7 @@ export function registerDiscordTools(registry: ToolRegistry, app: App): void {
           "POST",
           `/webhooks/${str(args, "webhookId")}/${str(args, "webhookToken")}${qs({ wait: bool(args, "wait") ? "true" : undefined })}`,
           { body },
+          app.config.discord,
         );
         if (!r.ok) throw new Error(discordErrorMessage(r));
         return { ok: true, message: r.data ?? null };
@@ -1302,7 +1303,7 @@ export function registerDiscordTools(registry: ToolRegistry, app: App): void {
         const r = await discordRest(app.config.token, str(args, "method") || "GET", str(args, "path"), {
           body: args["body"] === undefined ? undefined : obj(args, "body"),
           reason: str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : "[caduceus]",
-        });
+        }, app.config.discord);
         if (!r.ok) throw new Error(discordErrorMessage(r));
         return r.data ?? { ok: true };
       },
