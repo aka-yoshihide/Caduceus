@@ -41,6 +41,7 @@ export interface CaduceusConfig {
     respondToMention: boolean;
     respondToDMs: boolean;
     replyInThreads: boolean;
+    ownerId: string;
   };
   autonomy: {
     enabled: boolean;
@@ -108,6 +109,8 @@ export function defaultConfig(): CaduceusConfig {
       respondToMention: true,
       respondToDMs: true,
       replyInThreads: true,
+      // When set, only this Discord user's DMs and mentions reach the bot.
+      ownerId: "",
     },
     autonomy: {
       enabled: true,

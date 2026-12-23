@@ -29,7 +29,7 @@ npm link             # gives you the `caduceus` command (or run: node dist/bin/c
 caduceus start
 ```
 
-First run walks through the model provider first (base URL, API key, model) and saves it, then asks for the bot token (hidden input), shows it masked, asks you to confirm, saves both to `~/.caduceus/config.json`, prints an invite link, and starts. Later `caduceus start` boots straight away.
+First run walks through the model provider first (base URL, API key, model) and saves it, then asks for the bot token (hidden input), shows it masked, asks you to confirm, and saves it to `~/.caduceus/config.json`, then asks for your Discord user ID. With the user ID saved, the bot only answers that user's DMs and mentions; leave it blank to let anyone trigger it. It prints an invite link and starts. Later `caduceus start` boots straight away.
 
 5. Invite the bot with the printed link (or `caduceus invite`).
 
@@ -227,7 +227,7 @@ caduceus config                     print redacted config
       "ollama": { "type": "openai-compat", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "ollama", "model": "llama3.1", "timeoutMs": 300000 }
     }
   },
-  "bot": { "prefix": "c!", "respondToMention": true, "respondToDMs": true, "replyInThreads": true },
+  "bot": { "prefix": "c!", "respondToMention": true, "respondToDMs": true, "replyInThreads": true, "ownerId": "" },
   "autonomy": { "enabled": true, "tickSeconds": 30, "maxStepsPerMessage": 12, "historyLimit": 24 },
   "profiles": { "enabled": true, "maxActive": 8, "maxCallsPerMinute": 120 },
   "web": { "enabled": true, "search": { "enabled": true } },

@@ -195,42 +195,60 @@ async function wizard(home: string) {
       const keep = await p.ask("A Discord bot token is already saved. Replace it? [y/N] ");
       replaceToken = /^y/i.test(keep);
     }
-    if (!replaceToken) return config;
+    if (replaceToken) {
+      console.log("");
+      console.log("Create an application at https://discord.com/developers/applications");
+      console.log("→ Bot → Reset Token → copy the token, then paste it here.");
+      console.log("");
 
-    console.log("");
-    console.log("Create an application at https://discord.com/developers/applications");
-    console.log("→ Bot → Reset Token → copy the token, then paste it here.");
-    console.log("");
+      let token = "";
+      for (;;) {
+        token = (await p.askHidden("Discord bot token (input hidden): ")).trim();
+        if (!token) {
+          console.log("Nothing entered. Try again.");
+          continue;
+        }
+        if (!/^[A-Za-z0-9_.-]{20,}$/.test(token)) {
+          console.log("That does not look like a Discord bot token. Try again.");
+          continue;
+        }
+        const masked = token.slice(0, 6) + "…" + token.slice(-4);
+        const ok = await p.ask(`Save token ${masked} to ${configPath(home)}? [Y/n] `);
+        if (/^n/i.test(ok)) {
+          console.log("Not saved. Paste again.");
+          continue;
+        }
+        break;
+      }
 
-    let token = "";
-    for (;;) {
-      token = (await p.askHidden("Discord bot token (input hidden): ")).trim();
-      if (!token) {
-        console.log("Nothing entered. Try again.");
-        continue;
+      config.token = token;
+      saveConfig(home, config);
+      console.log(`Saved to ${configPath(home)}`);
+      const id = clientIdFromToken(token);
+      if (id) {
+        console.log("");
+        console.log("Invite Caduceus to your server with this link:");
+        console.log(inviteUrl(id));
+        console.log("");
       }
-      if (!/^[A-Za-z0-9_.-]{20,}$/.test(token)) {
-        console.log("That does not look like a Discord bot token. Try again.");
-        continue;
-      }
-      const masked = token.slice(0, 6) + "…" + token.slice(-4);
-      const ok = await p.ask(`Save token ${masked} to ${configPath(home)}? [Y/n] `);
-      if (/^n/i.test(ok)) {
-        console.log("Not saved. Paste again.");
-        continue;
-      }
-      break;
     }
 
-    config.token = token;
-    saveConfig(home, config);
-    console.log(`Saved to ${configPath(home)}`);
-    const id = clientIdFromToken(token);
-    if (id) {
+    if (!config.bot.ownerId) {
       console.log("");
-      console.log("Invite Caduceus to your server with this link:");
-      console.log(inviteUrl(id));
-      console.log("");
+      console.log("Your Discord user ID restricts the bot to your DMs and mentions.");
+      console.log("Discord → Settings → Advanced → Developer Mode on, right-click your name → Copy User ID.");
+      for (;;) {
+        const answer = (await p.ask("Your Discord user ID (leave blank to allow anyone): ")).trim();
+        if (!answer) break;
+        if (!/^\d{15,25}$/.test(answer)) {
+          console.log("A user ID is 15–25 digits.");
+          continue;
+        }
+        config.bot.ownerId = answer;
+        saveConfig(home, config);
+        console.log(`Owner set to ${answer}`);
+        break;
+      }
     }
     return config;
   } finally {
@@ -301,6 +319,11 @@ async function cmdDoctor(home: string) {
 
   add("node version", Number(process.versions.node.split(".")[0]) >= 20, process.versions.node);
   add("discord token", Boolean(config.token), config.token ? `saved (${config.token.slice(0, 6)}…)` : "missing — run caduceus setup");
+  add(
+    "owner id",
+    true,
+    config.bot.ownerId ? `set (${config.bot.ownerId}) — only this user's DMs/mentions` : "unset — anyone can DM or mention",
+  );
   const st = resolveProvider(config);
   add("provider baseUrl", Boolean(st?.baseUrl), st?.baseUrl || `unset (${st?.name})`);
   add("provider apiKey", Boolean(st?.apiKey), st?.apiKey ? "present" : "missing");
@@ -530,8 +553,8 @@ function printHelp() {
 Usage: caduceus <command> [options]
 
 Commands:
-  start                          Run Caduceus (first-run asks for provider, then bot token)
-  setup                          Run the setup wizard (provider, then bot token)
+  start                          Run Caduceus (first-run asks for provider, token, user id)
+  setup                          Run the setup wizard (provider, token, user id)
   status                         Show home, config summary, profiles
   invite                         Print the OAuth2 invite link for the saved token
   provider list                  List model providers and policy

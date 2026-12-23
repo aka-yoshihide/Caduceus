@@ -126,6 +126,7 @@ Config:
 - profiles.enabled = ${app.config.profiles?.enabled}, maxActive = ${app.config.profiles?.maxActive}
 - web.enabled = ${app.config.web?.enabled}, web.search.enabled = ${app.config.web?.search?.enabled}
 - mcp servers = ${Object.keys(app.config.mcp?.servers || {}).join(", ") || "none"}
+- bot.ownerId = ${app.config.bot?.ownerId || "unset (anyone)"}
 Profiles active (${activeProfiles.length}): ${activeProfiles.join(", ") || "none"}
 Profiles on disk: ${allProfiles.join(", ") || "none"}
 ${contextLines.join("\n")}`;

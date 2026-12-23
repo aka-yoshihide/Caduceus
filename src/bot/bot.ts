@@ -183,6 +183,11 @@ export function createClient(app: App): Client {
       const content = (message.content ?? "").trim();
       if (!content) return;
       const config = app.config;
+      // Owner lock: with bot.ownerId set, only that user's DMs, mentions and
+      // prefix commands reach the bot. Everyone else's messages still fan out
+      // to profiles above.
+      const ownerId = String(config.bot?.ownerId ?? "").trim();
+      if (ownerId && message.author?.id !== ownerId) return;
       const mention = client.user ? `<@${client.user.id}>` : null;
       const mentionRaw = client.user ? `<@!${client.user.id}>` : null;
       const isMention = Boolean(mention && (content.startsWith(mention) || content.startsWith(mentionRaw ?? "")));
