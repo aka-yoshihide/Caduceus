@@ -15,9 +15,10 @@ caduceus start
 
 **Requirements:** Node.js 20 or newer, a Discord bot application, an OpenAI-compatible model provider.
 
-1. Create an application at <https://discord.com/developers/applications> → **Bot** → **Reset Token** → copy the token.
-2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent**. **Server Members Intent** is needed for member-listing and role tools.
-3. Install and run:
+1. Have an OpenAI-compatible model endpoint ready: base URL, API key, model name.
+2. Create an application at <https://discord.com/developers/applications> → **Bot** → **Reset Token** → copy the token.
+3. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent**. **Server Members Intent** is needed for member-listing and role tools.
+4. Install and run:
 
 ```bash
 git clone https://github.com/aka-yoshihide/Caduceus.git
@@ -28,14 +29,15 @@ npm link             # gives you the `caduceus` command (or run: node dist/bin/c
 caduceus start
 ```
 
-First run asks for the bot token (hidden input), shows it masked, asks you to confirm, saves it to `~/.caduceus/config.json`, prints an invite link, and starts. Later `caduceus start` boots straight away.
+First run walks through the model provider first (base URL, API key, model) and saves it, then asks for the bot token (hidden input), shows it masked, asks you to confirm, saves both to `~/.caduceus/config.json`, prints an invite link, and starts. Later `caduceus start` boots straight away.
 
-4. Invite the bot with the printed link (or `caduceus invite`).
-5. Point it at a model provider — any OpenAI-compatible endpoint:
+5. Invite the bot with the printed link (or `caduceus invite`).
+
+The provider can also be set or changed up front — any OpenAI-compatible endpoint:
 
 ```bash
-# Omniroute preset (set the endpoint once; the default active provider)
-caduceus provider set omniroute --base-url <router-url>/v1 --api-key <key> --model <model>
+caduceus provider set <name> --base-url <endpoint>/v1 --api-key <key> --model <model>
+caduceus provider use <name>
 
 # or a built-in preset
 caduceus provider use openrouter && caduceus provider set openrouter --api-key <key>
@@ -214,12 +216,12 @@ caduceus config                     print redacted config
 {
   "token": "",
   "provider": {
-    "active": "omniroute",
+    "active": "custom",
     "policy": "rotate",
-    "order": ["omniroute", "openrouter", "openai", "ollama"],
+    "order": ["custom", "openrouter", "openai", "ollama"],
     "retry": { "baseMs": 1000, "maxMs": 60000 },
     "providers": {
-      "omniroute": { "type": "openai-compat", "baseUrl": "", "apiKey": "", "model": "default", "timeoutMs": 120000 },
+      "custom": { "type": "openai-compat", "baseUrl": "", "apiKey": "", "model": "default", "timeoutMs": 120000 },
       "openrouter": { "type": "openai-compat", "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "", "model": "openai/gpt-4o-mini", "timeoutMs": 120000 },
       "openai": { "type": "openai-compat", "baseUrl": "https://api.openai.com/v1", "apiKey": "", "model": "gpt-4o-mini", "timeoutMs": 120000 },
       "ollama": { "type": "openai-compat", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "ollama", "model": "llama3.1", "timeoutMs": 300000 }
@@ -233,7 +235,7 @@ caduceus config                     print redacted config
 }
 ```
 
-Provider env overrides: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` (e.g. `OPENROUTER_API_KEY`, `OMNIROUTE_BASE_URL`).
+Provider env overrides: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` (e.g. `OPENROUTER_API_KEY`, `CUSTOM_BASE_URL`).
 
 ---
 

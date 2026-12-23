@@ -68,12 +68,12 @@ export function defaultConfig(): CaduceusConfig {
   return {
     token: "",
     provider: {
-      active: "omniroute",
+      active: "custom",
       policy: "rotate", // "rotate" | "never-stop"
-      order: ["omniroute", "openrouter", "openai", "ollama"],
+      order: ["custom", "openrouter", "openai", "ollama"],
       retry: { baseMs: 1000, maxMs: 60000 },
       providers: {
-        omniroute: {
+        custom: {
           type: "openai-compat",
           baseUrl: "",
           apiKey: "",

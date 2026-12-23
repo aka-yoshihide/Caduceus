@@ -1,5 +1,5 @@
 // Command line interface.
-//   caduceus start      first-run wizard (if needed) then run the bot
+//   caduceus start      first-run wizard (provider, then token) then run the bot
 //   caduceus setup      wizard only
 //   caduceus status     config + profile summary
 //   caduceus invite     print the OAuth2 invite URL
@@ -16,6 +16,7 @@ import {
   resolveProvider,
   configPath,
   redact,
+  type CaduceusConfig,
 } from "./config.js";
 import { createApp, inviteUrl } from "./app.js";
 import { log } from "./logger.js";
@@ -145,16 +146,58 @@ function createPrompter() {
   return { ask, askHidden, close };
 }
 
+async function wizardProvider(p: ReturnType<typeof createPrompter>, config: CaduceusConfig): Promise<void> {
+  const providers = config.provider.providers;
+  const current = config.provider.active || Object.keys(providers)[0] || "custom";
+  console.log("");
+  console.log("Model provider — any OpenAI-compatible endpoint.");
+  console.log("");
+  let name = "";
+  for (;;) {
+    const answer = (await p.ask(`Provider name (${Object.keys(providers).join(", ")}) [${current}]: `)).trim();
+    name = answer || current;
+    if (/^[A-Za-z0-9_-]+$/.test(name)) break;
+    console.log("Use letters, digits, dashes or underscores.");
+  }
+  if (!providers[name]) {
+    providers[name] = { type: "openai-compat", baseUrl: "", apiKey: "", model: "default", timeoutMs: 120000 };
+  }
+  const entry = providers[name];
+  let baseUrl = "";
+  for (;;) {
+    baseUrl = (await p.ask(`Base URL${entry.baseUrl ? ` [${entry.baseUrl}]` : ""}: `)).trim() || entry.baseUrl;
+    if (/^https?:\/\/\S+$/i.test(baseUrl)) break;
+    console.log("Base URL must start with http:// or https://");
+  }
+  entry.baseUrl = baseUrl;
+  const key = (
+    await p.askHidden(`API key${entry.apiKey ? " (leave blank to keep saved key)" : ""} (input hidden): `)
+  ).trim();
+  if (key) entry.apiKey = key;
+  const model = (await p.ask(`Model [${entry.model || "default"}]: `)).trim();
+  if (model) entry.model = model;
+  config.provider.active = name;
+  if (!config.provider.order.includes(name)) config.provider.order.unshift(name);
+}
+
 async function wizard(home: string) {
   const p = createPrompter();
   try {
     let config = loadConfig(home);
-    if (config.token) {
-      const keep = await p.ask("A Discord bot token is already saved. Replace it? [y/N] ");
-      if (!/^y/i.test(keep)) return config;
-    }
     console.log("");
     console.log("Caduceus first-run setup");
+    await wizardProvider(p, config);
+    saveConfig(home, config);
+    console.log(`Provider "${config.provider.active}" saved to ${configPath(home)}`);
+
+    let replaceToken = true;
+    if (config.token) {
+      const keep = await p.ask("A Discord bot token is already saved. Replace it? [y/N] ");
+      replaceToken = /^y/i.test(keep);
+    }
+    if (!replaceToken) return config;
+
+    console.log("");
     console.log("Create an application at https://discord.com/developers/applications");
     console.log("→ Bot → Reset Token → copy the token, then paste it here.");
     console.log("");
@@ -487,8 +530,8 @@ function printHelp() {
 Usage: caduceus <command> [options]
 
 Commands:
-  start                          Run Caduceus (first-run asks for the bot token)
-  setup                          Only run the token wizard
+  start                          Run Caduceus (first-run asks for provider, then bot token)
+  setup                          Run the setup wizard (provider, then bot token)
   status                         Show home, config summary, profiles
   invite                         Print the OAuth2 invite link for the saved token
   provider list                  List model providers and policy
