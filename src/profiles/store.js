@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync
 import { join } from "node:path";
 import vm from "node:vm";
 
-export const PROFILE_TEMPLATE = `// Runs once on activation. \`ctx\` is your entire surface.
+export const PROFILE_TEMPLATE = `// Runs once on activation. \`ctx\` is the entire surface.
 // Available on ctx:
 //   ctx.tools.<toolName>(args)      Promise — any Caduceus tool (discord_*, web_*, settings_*, profile_*, schedule_*, mcp__*)
 //   ctx.onMessage(async (msg) => {})  msg: { id, content, channelId, guildId, authorId, authorName, isBot, createdAt }
@@ -17,24 +17,20 @@ export const PROFILE_TEMPLATE = `// Runs once on activation. \`ctx\` is your ent
 //   ctx.agent(task)                 Promise<string> — sub-agent with every tool
 //   ctx.state.get(key) / ctx.state.set(key, value)   persistent across restarts
 //   ctx.log(...args)                goes to the Caduceus log
-//   ctx.profile                      { name, description }
+//   ctx.profile                      { name, slug }
 //
-// Example: watch chat and delete scam links.
+// Example: count messages per channel and report every 100th.
 ctx.onMessage(async (msg) => {
   if (msg.isBot) return;
-  if (!/free\\s+nitro|gift\\s+nitro/i.test(msg.content)) return;
-  ctx.log("scam pattern in", msg.channelId, "from", msg.authorName);
-  await ctx.tools.discord_delete_message({
-    channelId: msg.channelId,
-    messageId: msg.id,
-    reason: "scam pattern",
-  });
-  await ctx.tools.discord_timeout_member({
-    guildId: msg.guildId,
-    userId: msg.authorId,
-    minutes: 60,
-    reason: "scam link",
-  });
+  const key = "count:" + msg.channelId;
+  const n = (ctx.state.get(key) || 0) + 1;
+  ctx.state.set(key, n);
+  if (n % 100 === 0) {
+    await ctx.tools.discord_send_message({
+      channelId: msg.channelId,
+      content: n + " messages counted here.",
+    });
+  }
 });
 `;
 

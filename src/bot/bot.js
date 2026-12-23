@@ -1,7 +1,7 @@
 // Discord front end: message intake, built-in commands that work without a
 // model (so you can always fix provider config from chat), profile fan-out,
 // and the model turn with typing indicator and chunked replies.
-import { Client, GatewayIntentBits, Events, ActivityType } from "discord.js";
+import { Client, GatewayIntentBits, Events } from "discord.js";
 import { historyFromChannel } from "../agent/agent.js";
 import { saveConfig, redact } from "../config.js";
 
@@ -50,7 +50,6 @@ export function createDiscordClient(app) {
 
   client.once(Events.ClientReady, () => {
     app.log.info(`Caduceus online as ${client.user.tag} (${client.user.id}) — ${client.guilds.cache.size} guild(s)`);
-    client.user.setPresence({ activities: [{ name: "over this server", type: ActivityType.Watching }], status: "online" });
     app.onReady?.(client);
   });
 
@@ -176,13 +175,13 @@ function handleBuiltin(app, client, cmd, args) {
         `\`${config.bot.prefix}profiles\` — list profiles`,
         `\`${config.bot.prefix}settings\` — redacted config`,
         `\`${config.bot.prefix}provider list|use <name>|policy <rotate|never-stop>\` — model routing`,
-        "Or just ask in plain language: \"watch chat overnight and delete scam links\".",
+        "Or ask in plain language: \"change your provider to openrouter\", \"create a profile that posts a digest every hour\".",
       ].join("\n");
     case "status":
       return builtinStatus(app, client);
     case "profiles": {
       const list = app.profiles.status();
-      if (!list.length) return "No profiles yet. Ask me to create one, e.g. \"make a watchdog profile for scam links\".";
+      if (!list.length) return "No profiles yet. Ask the model to create one — e.g. \"create a profile that ...\".";
       return list.map((p) => `• **${p.name}** ${p.active ? "🟢 active" : "⚪ idle"}${p.persistent ? " [persistent]" : ""} — ${p.description || "no description"}`).join("\n").slice(0, 1990);
     }
     case "settings":

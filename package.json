@@ -1,7 +1,7 @@
 {
   "name": "caduceus",
   "version": "0.1.0",
-  "description": "A Discord bot that runs itself. Autonomous moderation, self-written profiles, provider routing, MCP tools.",
+  "description": "Configurable Discord bot: model-driven server actions, self-editing sandboxed profiles, provider routing, schedules, MCP tools.",
   "license": "MIT",
   "author": "aka-yoshihide",
   "repository": {
@@ -37,7 +37,8 @@
     "ai",
     "agent",
     "autonomous",
-    "moderation",
-    "mcp"
+    "profiles",
+    "sandbox",
+    "llm"
   ]
 }

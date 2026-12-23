@@ -4,8 +4,7 @@ export function registerScheduleTools(registry, app) {
   registry
     .define("schedule_add", {
       description:
-        "Schedule a recurring autonomous prompt. Every N seconds (min 10) Caduceus wakes with that prompt, can use every tool, and posts the reply to channelId if given. " +
-        "Good for overnight watch tasks like 'check recent messages in #general and report anything suspicious'.",
+        "Schedule a recurring autonomous prompt. Every N seconds (min 10) Caduceus wakes with that prompt, can use every tool, and posts the reply to channelId if given.",
       parameters: {
         type: "object",
         properties: {

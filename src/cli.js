@@ -465,7 +465,7 @@ function cmdInvite(home) {
 }
 
 function printHelp() {
-  console.log(`Caduceus ${VERSION} — a Discord bot that runs itself
+  console.log(`Caduceus ${VERSION} — configurable Discord bot with self-editing profiles
 
 Usage: caduceus <command> [options]
 

@@ -1,22 +1,22 @@
 # Caduceus
 
-A Discord bot that runs itself.
+A configurable Discord bot that the model can run and reconfigure itself.
 
-Caduceus is a self-hosted Discord agent. It moderates and manages a server on its own, watches chat overnight through profiles it writes itself, changes its own settings when you ask it to in plain language, routes between model providers however you configure, and calls external tools — web search, URL fetch, and any MCP server you plug in.
+Caduceus gives a model a Discord server and a tool surface: it reads and sends messages, manages channels, roles and members, changes its own settings on request, routes between model providers, writes sandboxed JavaScript profiles that run inside the bot, schedules recurring prompts, searches the web, and calls any MCP server you connect. What it does with that is up to you — nothing is enabled by default beyond the bot answering when addressed and restoring profiles you marked persistent.
 
 ```bash
 caduceus start
-# paste your Discord bot token, confirm, done
+# paste your Discord bot token, confirm, running
 ```
 
 ---
 
 ## Get started
 
-**Requirements:** Node.js 20 or newer, a Discord bot application.
+**Requirements:** Node.js 20 or newer, a Discord bot application, an OpenAI-compatible model provider.
 
 1. Create an application at <https://discord.com/developers/applications> → **Bot** → **Reset Token** → copy the token.
-2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent** (and Server Members Intent is optional but recommended for member tools).
+2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent**. **Server Members Intent** is needed for member-listing and role tools.
 3. Install and run:
 
 ```bash
@@ -27,26 +27,26 @@ npm link            # gives you the `caduceus` command (or run: node bin/caduceu
 caduceus start
 ```
 
-On first run Caduceus asks for the bot token, shows it masked, asks you to confirm, saves it to `~/.caduceus/config.json`, and prints an invite link. After that `caduceus start` just starts the bot.
+First run asks for the bot token (hidden input), shows it masked, asks you to confirm, saves it to `~/.caduceus/config.json`, prints an invite link, and starts. Later `caduceus start` boots straight away.
 
-4. Invite it to your server with the printed link (or run `caduceus invite`).
-5. Give it a model provider (one command, any OpenAI-compatible endpoint):
+4. Invite the bot with the printed link (or `caduceus invite`).
+5. Point it at a model provider — any OpenAI-compatible endpoint:
 
 ```bash
-# Omniroute (default preset, set your endpoint once)
-caduceus provider set omniroute --base-url https://your-router/v1 --api-key <key> --model <model>
+# Omniroute preset (set the endpoint once; the default active provider)
+caduceus provider set omniroute --base-url <router-url>/v1 --api-key <key> --model <model>
 
 # or a built-in preset
 caduceus provider use openrouter && caduceus provider set openrouter --api-key <key>
 
-# or key via environment variable, no file writes:
-#   OPENROUTER_API_KEY=... caduceus provider use openrouter
+# or via env vars, nothing written to the config file
+# OPENROUTER_API_KEY=... caduceus provider use openrouter
 ```
 
-Then mention the bot in Discord (or prefix with `c!`) and talk to it normally.
+Check the install:
 
 ```bash
-caduceus doctor     # checks node, token, provider reachability, profiles, mcp
+caduceus doctor     # node, token, provider reachability, profiles, mcp
 ```
 
 ---
@@ -54,14 +54,14 @@ caduceus doctor     # checks node, token, provider reachability, profiles, mcp
 ## How it works
 
 ```
-Discord message ──► profiles.onMessage()  (immediate, no polling)
+Discord message ──► active profiles' onMessage handlers   (immediate)
        │
        └──► mention / prefix / DM ──► Agent loop
-                                        │  system prompt + channel history
+                                        │  system prompt + recent channel history
                                         ▼
                                  ProviderPool.chat()
-                    rotate: active → next → ring retry
-                    never-stop: active only, retry forever
+                     rotate:     active → next → ring retry
+                     never-stop: active only, retry forever
                                         │
                                         ▼
                                  tool_calls ──► ToolRegistry
@@ -70,114 +70,111 @@ Discord message ──► profiles.onMessage()  (immediate, no polling)
                                         └──► results back to model ──► final reply
 ```
 
-**Providers.** Every provider is OpenAI-compatible (`/chat/completions`). The pool has two policies:
+**Providers.** Every provider uses the OpenAI `/chat/completions` wire format. The pool has two policies:
 
-- `rotate` (default) — try the active provider, on failure cool it down and move through `provider.order`. When the whole ring is on cooldown, it waits for the earliest one and starts again. Rate limits, 5xx and network errors never reach the caller.
-- `never-stop` — stay on the active provider and retry forever with exponential backoff and jitter, including on 429. The switch is live: `c!provider policy never-stop` or `settings_set`.
+- `rotate` (default) — try the active provider; on failure cool it down and move through `provider.order`. When the whole ring is cooling down it sleeps until the earliest expiry and repeats. Rate limits, 5xx and network errors are handled inside the pool.
+- `never-stop` — stay on the active provider and retry forever with exponential backoff and jitter, including on 429. Switch live with `c!provider policy never-stop` or the `settings_set` tool.
 
-**Profiles.** A profile is a small piece of JavaScript the bot writes for itself. On disk it is `~/.caduceus/profiles/<name>/index.js` plus `profile.json` and `state.json`. It runs in a fresh `node:vm` context with code generation disabled and no `process`, `require`, `import`, `fs` or `fetch`. Its entire surface is one `ctx` object passed as an argument:
+**Profiles.** A profile is a piece of JavaScript the bot can write, edit, merge, delete and activate from chat. On disk: `~/.caduceus/profiles/<name>/index.js`, `profile.json`, `state.json`. It runs in a fresh `node:vm` context with code generation disabled and no `process`, `require`, `import`, `fs` or `fetch`. Everything it can do arrives through one `ctx` argument:
 
 ```js
 // body of an async function (ctx) => { ... }
 ctx.onMessage(async (msg) => {
   // msg: { id, content, channelId, guildId, authorId, authorName, isBot, createdAt }
-  if (msg.isBot) return;
-  if (/free\s+nitro/i.test(msg.content)) {
-    await ctx.tools.discord_delete_message({ channelId: msg.channelId, messageId: msg.id, reason: "scam" });
-    await ctx.tools.discord_timeout_member({ guildId: msg.guildId, userId: msg.authorId, minutes: 60, reason: "scam" });
-  }
 });
 
 ctx.every(300, async () => {
-  // timer; cleared on deactivate. Or use ctx.onTick() for the autonomy cadence.
+  // timer in seconds; cleared on deactivate
+});
+
+ctx.onTick(async () => {
+  // runs on the autonomy cadence (autonomy.tickSeconds)
 });
 
 // Also on ctx:
-//   await ctx.tools.<anyTool>(args)  call any Caduceus tool (see tool list below)
+//   await ctx.tools.<anyTool>(args)   call any registered Caduceus tool
 //   ctx.state.get(key) / ctx.state.set(key, value)   persistent across restarts
-//   await ctx.ask(prompt)            one-shot model call, returns text
-//   await ctx.agent(task)            sub-agent with every tool, returns final text
+//   await ctx.ask(prompt)             one-shot model call, returns text
+//   await ctx.agent(task)             sub-agent with every tool, returns final text
 //   ctx.log(...args)
 ```
 
-The model manages profiles with tools: `profile_create`, `profile_update`, `profile_delete`, `profile_merge` (concatenates source code into a target), `profile_activate`, `profile_deactivate`, `profile_list`, `profile_get`, `profile_test`, `profile_template`. Profiles flagged `persistent` re-activate on every boot — that is how an overnight watchdog survives a restart.
+Profiles are managed by tools: `profile_create`, `profile_update`, `profile_delete`, `profile_merge` (concatenates source profiles' code into a target), `profile_activate`, `profile_deactivate`, `profile_list`, `profile_get`, `profile_test`, `profile_template`. `persistent: true` re-activates a profile on every boot. Active profiles receive every non-bot message the bot can see; each profile filters what it cares about.
 
-**Autonomy.** Two mechanisms, both on by default:
+**Autonomy.** Two loops you configure:
 
-- Every incoming message fans out to active profiles immediately — a profile written to watch chat reacts on the message, no polling delay.
-- A tick loop (default every 30s, `autonomy.tickSeconds`) fires every `ctx.onTick` handler and the scheduler runs any `schedule_add` prompts, optionally posting results to a channel.
+- Message fan-out — every incoming message goes to active profiles' `onMessage` handlers immediately.
+- Tick loop — every `autonomy.tickSeconds` (default 30) fires `ctx.onTick` handlers; the scheduler also checks `schedules.json` on a 5-second poll and fires due scheduled prompts.
 
-**Tools.** Registered by category; the system prompt lists what is available live, including MCP tools:
+**Self-configuration.** The model can read and write its own config through tools: `settings_get`, `settings_set`, `provider_add`. Writable paths cover provider selection, policy, order, per-provider `baseUrl`/`apiKey`/`model`/`timeoutMs`/`temperature`, `bot.*`, `autonomy.*`, `profiles.*`, `web.*`, and `mcp.servers.*`. The Discord token is never readable or writable through tools. Changes persist to `config.json` and apply live (MCP toggles reconnect; tick cadence restarts its timer).
+
+**Tools.** Registered by category; the live list is embedded in the system prompt on every call, including MCP tools:
 
 | group | tools |
 | --- | --- |
 | Discord | `discord_list_guilds`, `discord_guild_info`, `discord_list_channels`, `discord_get_messages`, `discord_send_message`, `discord_edit_message`, `discord_delete_message`, `discord_add_reaction`, `discord_list_roles`, `discord_create_role`, `discord_add_role`, `discord_remove_role`, `discord_list_members`, `discord_member_info`, `discord_timeout_member`, `discord_kick_member`, `discord_create_channel`, `discord_delete_channel`, `discord_rename_channel`, `discord_send_dm` |
-| Web | `web_search` (DuckDuckGo HTML endpoint, no key), `fetch_url` (HTML stripped) |
+| Web | `web_search` (DuckDuckGo HTML endpoint, no key), `fetch_url` (HTML stripped, capped) |
 | Self-config | `settings_get`, `settings_set`, `provider_add` |
 | Profiles | `profile_list`, `profile_get`, `profile_create`, `profile_template`, `profile_update`, `profile_delete`, `profile_merge`, `profile_activate`, `profile_deactivate`, `profile_test` |
 | Schedules | `schedule_add`, `schedule_list`, `schedule_remove` |
 | MCP | `mcp__<server>__<tool>` for every tool an enabled connected server advertises |
 
-**MCP.** Configure stdio servers in `~/.caduceus/config.json` under `mcp.servers`, or with the CLI:
+**MCP.** Stdio servers configured under `mcp.servers` in `config.json`, or with the CLI:
 
 ```bash
 caduceus mcp add fs --command npx --args -y,@modelcontextprotocol/server-filesystem,C:\data
+caduceus mcp list
 caduceus mcp disable fs
 ```
 
-Each server's tools are registered into the same registry the agent and profiles use. Toggling `mcp.servers.<name>.enabled` from chat via `settings_set` reconnects that server live.
+Each server's tools are registered into the shared registry, so both the agent and profiles can call them. Toggling `mcp.servers.<name>.enabled` via `settings_set` disconnects/reconnects that server live.
 
 **Files** (under `~/.caduceus/` or `$CADUCEUS_HOME`):
 
 ```
-config.json            token, providers, policy, bot, autonomy, web, mcp
+config.json            token, providers, policy, bot, autonomy, profiles, web, mcp
 profiles/<name>/       profile.json, index.js, state.json
 schedules.json         scheduled prompts
 ```
+
+**Sandbox note.** The vm context removes every route to the host (no `require`, `import`, `process`, `fs`, `fetch`), but `node:vm` is not a security boundary against a hostile process or a compromised model provider. Treat the provider you configure as the trust boundary.
 
 ---
 
 ## How to use
 
-Talk to Caduceus by mentioning it, DMing it, or prefixing with `c!`. Anything that is not a built-in command goes to the model.
+Address the bot by mention, DM, or the configured prefix (default `c!`). Anything that is not a built-in command goes to the model, which sees the server context, recent channel history, the tool list, active profiles and current config.
 
-**Server management — plain language**
+**Things you can ask it to do** — these are examples of the tool surface, not defaults:
 
-- "Clean up #general — delete anything older than a week that has no replies."
-- "Make a role called Regular for people who joined over a month ago and aren't bots."
-- "Create a #rules channel and post a short rule list."
-- "This member is spamming invite links, time them out for an hour."
+| area | what to say | what it uses |
+| --- | --- | --- |
+| messages | "Post a summary of today's #general in #mod-log", "Read the last 50 messages in #support and answer the open questions" | `discord_get_messages`, `discord_send_message` |
+| channel layout | "Create a #projects category with two text channels and a voice channel", "Rename #old to #archive" | `discord_create_channel`, `discord_rename_channel`, `discord_delete_channel` |
+| roles | "Make a role 'Contributor' with color #2ecc71 and give it to the listed members", "Remove @Muted from this user" | `discord_list_roles`, `discord_create_role`, `discord_add_role`, `discord_remove_role` |
+| members | "Who joined this week?", "Time out this user for 30 minutes", "Kick this account" | `discord_list_members`, `discord_member_info`, `discord_timeout_member`, `discord_kick_member`, `discord_send_dm` |
+| own settings | "Switch your provider to openrouter", "Use never-stop policy", "Set your prefix to !", "Add a provider: name, baseUrl, key, model" | `settings_get`, `settings_set`, `provider_add` |
+| web | "Look up the latest release notes for X and post a summary", "Fetch this URL and extract the table" | `web_search`, `fetch_url` |
+| profiles | "Write a profile that does X on every message in #y, activate it, make it persistent", "Merge profile A into B", "Show me profile A's code" | `profile_*` tools |
+| recurring | "Every 10 minutes check #support and answer anything unanswered", "Every hour post a status summary" | `schedule_add` / profiles with `ctx.every` |
+| external tools | "Use the filesystem MCP to list C:\data" | `mcp__*` tools |
 
-**Change the bot itself**
-
-- "Switch your model provider to openrouter / use `never-stop` policy from now on."
-- "Show me your settings." / "Change your prefix to `!`."
-- "Set your autonomy tick to 15 seconds."
-
-The same operations work even when the model is down, via built-ins:
+**Built-in commands** (work without a model configured):
 
 ```
-c!status
-c!profiles
-c!settings
-c!provider list | use <name> | policy <rotate|never-stop>
-c!help
+c!status                              uptime, provider, policy, active profiles
+c!profiles                            list profiles with state
+c!settings                            redacted config
+c!provider list                       providers, model, baseUrl, key presence
+c!provider use <name>                 switch active provider
+c!provider policy <rotate|never-stop> switch routing policy
+c!help                                command list
 ```
-
-**Profiles — write its own code**
-
-- "Make a profile that deletes scam links and times out accounts younger than a week. Activate it and keep it persistent."
-- "Merge the link-filter profile into the watchdog profile and delete the old one."
-- "Show me the watchdog profile's code and add a check for repeated caps spam."
-
-**Overnight watch**
-
-Ask for a profile (persistent, activated) or a schedule. Example: *"Run overnight. Watch #general and #support: remove scam links, warn on harassment, and every hour post a summary in #mod-log."* The model creates an `onMessage` handler plus an `every(...)` or `schedule_add` timer; profiles keep running across restarts; the tick loop keeps them alive.
 
 **CLI reference**
 
 ```
-caduceus start                      run the bot (asks for the token on first run)
+caduceus start                      run the bot (first-run asks for the token)
 caduceus setup                      token wizard only
 caduceus status                     home, token present, provider, profiles
 caduceus invite                     print the OAuth2 invite link
@@ -191,7 +188,7 @@ caduceus doctor                     health checks
 caduceus config                     print redacted config
 ```
 
-**Config example** (`~/.caduceus/config.json`; env vars override keys):
+**Config reference** (`~/.caduceus/config.json`; env vars override keys):
 
 ```json
 {
@@ -202,11 +199,13 @@ caduceus config                     print redacted config
     "order": ["omniroute", "openrouter", "openai", "ollama"],
     "retry": { "baseMs": 1000, "maxMs": 60000 },
     "providers": {
-      "omniroute": { "type": "openai-compat", "baseUrl": "https://your-router/v1", "apiKey": "", "model": "your-model", "timeoutMs": 120000 },
-      "openrouter": { "type": "openai-compat", "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "", "model": "openai/gpt-4o-mini", "timeoutMs": 120000 }
+      "omniroute": { "type": "openai-compat", "baseUrl": "", "apiKey": "", "model": "default", "timeoutMs": 120000 },
+      "openrouter": { "type": "openai-compat", "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "", "model": "openai/gpt-4o-mini", "timeoutMs": 120000 },
+      "openai": { "type": "openai-compat", "baseUrl": "https://api.openai.com/v1", "apiKey": "", "model": "gpt-4o-mini", "timeoutMs": 120000 },
+      "ollama": { "type": "openai-compat", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "ollama", "model": "llama3.1", "timeoutMs": 300000 }
     }
   },
-  "bot": { "prefix": "c!", "respondToMention": true, "respondToDMs": true },
+  "bot": { "prefix": "c!", "respondToMention": true, "respondToDMs": true, "replyInThreads": true },
   "autonomy": { "enabled": true, "tickSeconds": 30, "maxStepsPerMessage": 12, "historyLimit": 24 },
   "profiles": { "enabled": true, "maxActive": 8, "maxCallsPerMinute": 120 },
   "web": { "enabled": true, "search": { "enabled": true } },
@@ -214,7 +213,7 @@ caduceus config                     print redacted config
 }
 ```
 
-Environment variables: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` override the matching provider entry (e.g. `OPENROUTER_API_KEY`, `OMNIROUTE_BASE_URL`).
+Provider env overrides: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` (e.g. `OPENROUTER_API_KEY`, `OMNIROUTE_BASE_URL`).
 
 ---
 
@@ -224,7 +223,7 @@ Environment variables: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` override t
 
 The only requirement is the ordinary MIT one: redistributing the source (or a substantial portion of it) keeps the license notice. Running the bot does not.
 
-Caduceus acts with the permissions you grant its Discord role. When inviting with Administrator (`caduceus invite`) it can do anything your server allows; if you want a narrower role, use the non-admin scopes or remove permissions from the role — actions it lacks permission for return tool errors the model sees and reports.
+Caduceus acts with the permissions you grant its Discord role. `caduceus invite` uses Administrator for a one-step invite; remove permissions from the role or use `src/app.js`'s narrower `inviteUrl(id, { administrator: false })` if you want a minimal role. Actions the role cannot perform return tool errors the model reads and reports.
 
 ---
 
@@ -234,17 +233,17 @@ Issues and pull requests are welcome.
 
 - Fork, branch, make the change, open a PR against `main`.
 - Run `npm run check` (syntax check) and `npm test` (offline self-test: mock provider, agent loop, sandbox, profiles, settings) before pushing.
-- Keep the style of the codebase: ESM, no build step, one dependency (`discord.js`), comments explain *why*.
-- New tools: register in `src/tools/`, add a short description the model can act on, return JSON-serializable results, add a line to the README's tool table.
-- New provider behavior belongs in `src/providers/`.
-- Roles, channel, moderation and other server actions go through `src/tools/discord.js` so profiles and agent share one surface.
-- Do not weaken the settings tool path allowlist or expose the token to tools.
+- Style: ESM, no build step, one dependency (`discord.js`), comments explain *why*.
+- New tools: register in `src/tools/`, write a description the model can act on, return JSON-serializable values, add a line to the README's tool table.
+- Provider behavior lives in `src/providers/`.
+- Discord actions live in `src/tools/discord.js` so the agent and profiles share one surface.
+- Do not weaken the settings path allowlist or expose the token to tools.
 
 ---
 
 ## Building
 
-There is no compile step. The source is plain ES modules.
+No compile step. Plain ES modules.
 
 ```bash
 git clone https://github.com/aka-yoshihide/Caduceus.git
@@ -256,9 +255,9 @@ npm test          # offline self-test
 caduceus --help
 ```
 
-To run without linking: `node bin/caduceus.js start`.
+Without linking: `node bin/caduceus.js start`.
 
-Package layout:
+Layout:
 
 ```
 bin/caduceus.js           entrypoint

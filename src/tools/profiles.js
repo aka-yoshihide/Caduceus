@@ -33,7 +33,7 @@ export function registerProfileTools(registry, app) {
       parameters: {
         type: "object",
         properties: {
-          name: { type: "string", description: "Short kebab-case name, e.g. 'watchdog'." },
+          name: { type: "string", description: "Short kebab-case name, e.g. 'tally'." },
           description: { type: "string" },
           code: { type: "string", description: "JavaScript body (async ctx function body)." },
           persistent: { type: "boolean", description: "Auto-start when Caduceus boots." },

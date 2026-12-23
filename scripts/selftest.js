@@ -151,35 +151,35 @@ console.log("\nprofiles: sandboxed code, ctx tools, onMessage dispatch, persiste
     ctx.state.set("proc", typeof process);
     ctx.state.set("req", typeof require);
     ctx.onMessage(async (msg) => {
-      if (!/scam/.test(msg.content)) return;
+      if (!/needle/.test(msg.content)) return;
       await ctx.tools.settings_set({ path: "bot.respondToMention", value: false });
       const n = ctx.state.get("hits") || 0;
       ctx.state.set("hits", n + 1);
     });
   `;
-  const created = await app.registry.call("profile_create", { name: "watchdog", description: "test", code, persistent: true, activate: true }, {});
+  const created = await app.registry.call("profile_create", { name: "tally", description: "test", code, persistent: true, activate: true }, {});
   check("profile created + activated", created.ok, created.error);
   app.profiles.dispatchMessage({ id: "1", content: "hello world", channelId: "c", guildId: "g", authorId: "u", authorName: "a", isBot: false });
-  app.profiles.dispatchMessage({ id: "2", content: "scam link here", channelId: "c", guildId: "g", authorId: "u", authorName: "a", isBot: false });
+  app.profiles.dispatchMessage({ id: "2", content: "needle here", channelId: "c", guildId: "g", authorId: "u", authorName: "a", isBot: false });
   await new Promise((r) => setTimeout(r, 250));
   const store = app.profiles.store;
-  const state = store.readState("watchdog");
+  const state = store.readState("tally");
   check("process is undefined in sandbox", state.proc === "undefined", state.proc);
   check("require is undefined in sandbox", state.req === "undefined", state.req);
   check("handler fired once on match", state.hits === 1, `hits=${state.hits}`);
   check("settings_set from profile applied", app.config.bot.respondToMention === false);
 
   const list = await app.registry.call("profile_list", {}, {});
-  check("profile_list shows it active", list.ok && list.result.some((p) => p.name === "watchdog" && p.active), JSON.stringify(list));
+  check("profile_list shows it active", list.ok && list.result.some((p) => p.name === "tally" && p.active), JSON.stringify(list));
 
-  const merged = await app.registry.call("profile_merge", { target: "watchdog", sources: ["watchdog"], deleteSources: false }, {});
+  const merged = await app.registry.call("profile_merge", { target: "tally", sources: ["tally"], deleteSources: false }, {});
   check("self-merge is a no-op-ish success", merged.ok, merged.error);
 
   const bad = await app.registry.call("profile_create", { name: "broken", code: "function (", activate: true }, {});
   check("bad code rejected", !bad.ok, JSON.stringify(bad));
 
-  const del = await app.registry.call("profile_delete", { name: "watchdog" }, {});
-  check("profile deleted and deactivated", del.ok && !app.profiles.active.has("watchdog"), JSON.stringify(del));
+  const del = await app.registry.call("profile_delete", { name: "tally" }, {});
+  check("profile deleted and deactivated", del.ok && !app.profiles.active.has("tally"), JSON.stringify(del));
 }
 
 console.log("\nsettings guardrails");
@@ -194,7 +194,7 @@ console.log("\nsettings guardrails");
   check("web tool shape (enabled: network-dependent)", web.ok || typeof web.error === "string");
 }
 
-app.profiles.deactivate("watchdog");
+app.profiles.deactivate("tally");
 rmSync(home, { recursive: true, force: true });
 server.close();
 console.log(`\n${pass} passed, ${fail} failed`);
