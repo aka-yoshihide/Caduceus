@@ -1,0 +1,43 @@
+{
+  "name": "caduceus",
+  "version": "0.1.0",
+  "description": "A Discord bot that runs itself. Autonomous moderation, self-written profiles, provider routing, MCP tools.",
+  "license": "MIT",
+  "author": "aka-yoshihide",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aka-yoshihide/Caduceus.git"
+  },
+  "homepage": "https://github.com/aka-yoshihide/Caduceus#readme",
+  "type": "module",
+  "bin": {
+    "caduceus": "bin/caduceus.js"
+  },
+  "main": "src/app.js",
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node bin/caduceus.js start",
+    "check": "node scripts/check.js",
+    "test": "node scripts/selftest.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  },
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "ai",
+    "agent",
+    "autonomous",
+    "moderation",
+    "mcp"
+  ]
+}
