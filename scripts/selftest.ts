@@ -222,6 +222,122 @@ console.log("\nsettings guardrails");
   check("web tool shape (enabled: network-dependent)", web.ok || typeof web.error === "string");
 }
 
+console.log("\ndiscord: full gateway surface registered");
+{
+  const names = app.registry.names();
+  const expected = [
+    "discord_api",
+    "discord_respond_interaction",
+    "discord_register_commands",
+    "discord_create_forum_post",
+    "discord_edit_channel_permissions",
+    "discord_ban_member",
+    "discord_execute_webhook",
+    "discord_audit_log",
+    "discord_create_emoji",
+    "discord_create_invite",
+    "discord_send_message",
+    "discord_modify_guild",
+    "discord_create_thread",
+    "discord_followup_interaction",
+    "discord_prune_members",
+  ];
+  const missing = expected.filter((n) => !names.includes(n));
+  check("gateway tools registered", missing.length === 0, `missing: ${missing.join(", ")}`);
+  check("discord tool count covers full surface", names.filter((n) => n.startsWith("discord_")).length >= 50, String(names.filter((n) => n.startsWith("discord_")).length));
+  const sendTool = app.registry.specs().find((t) => t.function.name === "discord_send_message");
+  const props = Object.keys((sendTool?.function.parameters as { properties?: Record<string, unknown> })?.properties ?? {});
+  check("send_message exposes embeds/components/poll", ["embeds", "components", "poll"].every((k) => props.includes(k)), props.join(","));
+}
+
+console.log("\nagent: progress feed emits reasoning and tool events");
+{
+  app.config.provider.active = "mock";
+  app.config.provider.policy = "rotate";
+  app.config.provider.order = ["mock"];
+  responder = (body) => {
+    const hasTool = (body?.messages as { role: string }[] | undefined)?.some((m) => m.role === "tool");
+    if (!hasTool) {
+      return {
+        status: 200,
+        body: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "checking provider",
+                reasoning_content: "step one reasoning",
+                tool_calls: [
+                  {
+                    id: "call_p",
+                    type: "function",
+                    function: { name: "settings_get", arguments: JSON.stringify({ path: "provider.active" }) },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      };
+    }
+    return defaultReply("done");
+  };
+  const events: { kind: string; name?: string; text?: string; ok?: boolean }[] = [];
+  const out = await app.agent.run({ text: "go", history: [], onProgress: (ev) => { events.push(ev as { kind: string; name?: string; text?: string; ok?: boolean }); } });
+  check("final answer returned", out.text === "done", out.text);
+  check("reasoning emitted", events.some((e) => e.kind === "reasoning" && Boolean(e.text?.includes("step one reasoning"))), JSON.stringify(events));
+  check("tool call emitted", events.some((e) => e.kind === "tool_call" && e.name === "settings_get"), JSON.stringify(events));
+  check("tool result emitted", events.some((e) => e.kind === "tool_result" && e.name === "settings_get" && e.ok === true), JSON.stringify(events));
+}
+
+console.log("\nagent: history limited to owner + bot when ownerId set");
+{
+  const { historyFromChannel } = await import("../src/agent/agent.js");
+  const rows: [string, { createdTimestamp: number; author: { id: string; username: string; bot: boolean }; content: string }][] = [
+    ["1", { createdTimestamp: 1, author: { id: "bot", username: "cad", bot: true }, content: "bot reply" }],
+    ["2", { createdTimestamp: 2, author: { id: "other", username: "stranger", bot: false }, content: "stranger chatter" }],
+    ["3", { createdTimestamp: 3, author: { id: "owner", username: "owner", bot: false }, content: "owner msg" }],
+  ];
+  const channel = { messages: { fetch: async () => new Map(rows) } };
+  const filtered = await historyFromChannel(channel as never, 24, "bot", null, "owner");
+  check("stranger dropped under owner lock", filtered.length === 2 && filtered[0].role === "assistant" && filtered[1].content === "owner: owner msg", JSON.stringify(filtered));
+  const all = await historyFromChannel(channel as never, 24, "bot", null, null);
+  check("all speakers kept without owner lock", all.length === 3, JSON.stringify(all));
+}
+
+console.log("\nprofiles: interaction and raw gateway events reach handlers");
+{
+  const code = `
+    ctx.onInteraction((i) => {
+      const list = ctx.state.get("interactions") || [];
+      list.push(i.customId + ":" + i.commandName + ":" + (i.values || []).join("+"));
+      ctx.state.set("interactions", list);
+    });
+    const pushRaw = (label, value) => {
+      const list = ctx.state.get("raw") || [];
+      list.push(label + ":" + value);
+      ctx.state.set("raw", list);
+    };
+    ctx.onRaw("MESSAGE_CREATE", (d) => pushRaw("typed", d.id));
+    ctx.onRaw("*", (p) => pushRaw("all", p.t));
+  `;
+  const c = await app.registry.call("profile_create", { name: "gw-events", description: "gateway events test", code, activate: true }, {});
+  check("gateway event profile created", c.ok, c.error);
+  app.profiles.dispatchEvent("interaction", {
+    id: "i1", token: "tok", type: 2, data: { name: "poll" }, guildId: "g", channelId: "c",
+    userId: "u", username: "u", member: null, message: null, customId: "submit", commandName: "poll",
+    componentType: null, values: ["yes", "no"],
+  });
+  app.profiles.dispatchEvent("raw:MESSAGE_CREATE", { id: "m1" });
+  app.profiles.dispatchEvent("raw", { t: "GUILD_CREATE", d: { id: "g" } });
+  await new Promise((r) => setTimeout(r, 120));
+  const s = app.profiles.store.readState("gw-events");
+  check("onInteraction received payload", Array.isArray(s.interactions) && s.interactions[0] === "submit:poll:yes+no", JSON.stringify(s));
+  check("onRaw typed + wildcard received", Array.isArray(s.raw) && s.raw.includes("typed:m1") && s.raw.includes("all:GUILD_CREATE"), JSON.stringify(s));
+  const d = await app.registry.call("profile_delete", { name: "gw-events" }, {});
+  check("gateway event profile deleted", d.ok && !app.profiles.active.has("gw-events"), d.error);
+}
+
 app.profiles.deactivate("tally");
 rmSync(home, { recursive: true, force: true });
 server.close();

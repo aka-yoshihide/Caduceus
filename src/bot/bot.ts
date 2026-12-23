@@ -1,6 +1,7 @@
-// Discord intake: built-in commands (work without a model), mention/prefix
-// routing to the agent, profile event fan-out (messages, reactions, joins,
-// deletes, ready), chunked replies.
+// Discord intake: built-in commands (work without a model), mention/prefix/
+// reply routing to the agent, profile event fan-out (messages, reactions,
+// joins, deletes, ready, interactions, raw gateway dispatches), processing
+// reactions, reasoning progress feed, chunked replies.
 import {
   Client,
   GatewayIntentBits,
@@ -16,10 +17,18 @@ import {
   type PartialGuildMember,
 } from "discord.js";
 import { historyFromChannel } from "../agent/agent.js";
+import { discordRest } from "../discord/rest.js";
 import type { App } from "../types.js";
-import type { ProfileReaction, ProfileMember } from "../profiles/runtime.js";
+import type { ProfileReaction, ProfileMember, ProfileInteraction } from "../profiles/runtime.js";
 
 const CHUNK = 1900;
+const PROC_EMOJI = "🟡";
+const DONE_EMOJI = "🟢";
+
+const trunc = (s: string, n: number): string => {
+  const clean = String(s ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > n ? clean.slice(0, n) + "…" : clean;
+};
 
 function chunkText(text: string): string[] {
   const clean = (text ?? "").trim() || "(empty reply)";
@@ -34,6 +43,22 @@ function chunkText(text: string): string[] {
     rest = rest.slice(cut).trim();
   }
   return out;
+}
+
+async function react(app: App, channelId: string, messageId: string, emoji: string): Promise<void> {
+  try {
+    await discordRest(app.config.token, "PUT", `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`);
+  } catch {
+    /* missing permissions on reactions must not break processing */
+  }
+}
+
+async function unreact(app: App, channelId: string, messageId: string, emoji: string): Promise<void> {
+  try {
+    await discordRest(app.config.token, "DELETE", `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`);
+  } catch {
+    /* ignore */
+  }
 }
 
 function reactionPayload(reaction: MessageReaction | PartialMessageReaction, user: User | PartialUser): ProfileReaction {
@@ -106,13 +131,30 @@ function messagePayload(message: Message | PartialMessage): {
 
 export function createClient(app: App): Client {
   const client = new Client({
+    // Every non-privileged intent plus Message Content and Server Members.
+    // Presence is deliberately omitted: it needs portal approval and a
+    // denied privileged intent closes the gateway with 4014.
     intents: [
       GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
       GatewayIntentBits.GuildMembers,
+      GatewayIntentBits.GuildModeration,
+      GatewayIntentBits.GuildEmojisAndStickers,
+      GatewayIntentBits.GuildIntegrations,
+      GatewayIntentBits.GuildWebhooks,
+      GatewayIntentBits.GuildInvites,
+      GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.GuildMessages,
       GatewayIntentBits.GuildMessageReactions,
+      GatewayIntentBits.GuildMessageTyping,
       GatewayIntentBits.DirectMessages,
+      GatewayIntentBits.DirectMessageReactions,
+      GatewayIntentBits.DirectMessageTyping,
+      GatewayIntentBits.MessageContent,
+      GatewayIntentBits.GuildScheduledEvents,
+      GatewayIntentBits.AutoModerationConfiguration,
+      GatewayIntentBits.AutoModerationExecution,
+      GatewayIntentBits.GuildMessagePolls,
+      GatewayIntentBits.DirectMessagePolls,
     ],
     // Partials keep reaction/member/message events working for objects that
     // were not in cache (typical after a restart or on older messages).
@@ -130,7 +172,38 @@ export function createClient(app: App): Client {
     app.onReady?.(client);
   });
 
+  // ── raw gateway fan-out ────────────────────────────────────────────────
+  // Profiles subscribe with ctx.onRaw("MESSAGE_CREATE", fn) or ctx.onRaw("*").
+  // Every dispatch the gateway sends after the identify handshake arrives here.
+  client.on(Events.Raw, (packet: unknown) => {
+    const p = packet as { t?: string; d?: unknown };
+    if (!p?.t || p.d === undefined) return;
+    app.profiles.dispatchEvent(`raw:${p.t}`, p.d);
+    app.profiles.dispatchEvent("raw", { t: p.t, d: p.d });
+  });
+
   // ── profile events ──────────────────────────────────────────────────────
+  client.on(Events.InteractionCreate, (interaction) => {
+    const i = interaction as unknown as Record<string, any>;
+    const payload: ProfileInteraction = {
+      id: i.id,
+      token: i.token,
+      type: i.type,
+      data: i.data ?? null,
+      guildId: i.guildId ?? i.guild_id ?? null,
+      channelId: i.channelId ?? i.channel_id ?? null,
+      userId: i.user?.id ?? i.member?.user?.id ?? null,
+      username: i.user?.username ?? i.member?.user?.username ?? "",
+      member: i.member ? { roles: i.member.roles ?? [], nick: i.member.nick ?? null } : null,
+      message: i.message ? { id: i.message.id, content: i.message.content ?? "" } : null,
+      customId: i.customId ?? i.data?.custom_id ?? null,
+      commandName: i.commandName ?? i.data?.name ?? null,
+      componentType: i.componentType ?? i.data?.component_type ?? null,
+      values: i.values ?? i.data?.values ?? null,
+    };
+    app.profiles.dispatchEvent("interaction", payload);
+  });
+
   client.on(Events.MessageReactionAdd, async (reaction, user) => {
     if (user.bot) return;
     await hydrateReaction(reaction);
@@ -166,6 +239,9 @@ export function createClient(app: App): Client {
 
   // ── message routing ─────────────────────────────────────────────────────
   client.on(Events.MessageCreate, async (message) => {
+    let statusStarted = false;
+    const channelId = message.channelId;
+    const messageId = message.id;
     try {
       if (message.author?.bot) return;
       // Profiles see every non-bot message first, whatever routing decides.
@@ -183,28 +259,49 @@ export function createClient(app: App): Client {
       const content = (message.content ?? "").trim();
       if (!content) return;
       const config = app.config;
-      // Owner lock: with bot.ownerId set, only that user's DMs, mentions and
-      // prefix commands reach the bot. Everyone else's messages still fan out
-      // to profiles above.
+      // Owner lock: with bot.ownerId set, the bot's entire context is that
+      // user's DMs and messages that summon it (mention, reply, prefix).
+      // Everyone else's messages still fan out to profiles above.
       const ownerId = String(config.bot?.ownerId ?? "").trim();
       if (ownerId && message.author?.id !== ownerId) return;
-      const mention = client.user ? `<@${client.user.id}>` : null;
-      const mentionRaw = client.user ? `<@!${client.user.id}>` : null;
+      const botId = client.user?.id ?? null;
+      const mention = botId ? `<@${botId}>` : null;
+      const mentionRaw = botId ? `<@!${botId}>` : null;
       const isMention = Boolean(mention && (content.startsWith(mention) || content.startsWith(mentionRaw ?? "")));
       const prefix = config.bot?.prefix || "c!";
       const isPrefix = content.startsWith(prefix);
       const isDM = !message.guildId;
+
+      // Reply directly to a message the bot sent = a summon, same as mention.
+      let isReplyToBot = false;
+      const refId = message.reference?.messageId;
+      if (!isMention && !isPrefix && refId && botId) {
+        try {
+          const ref = await discordRest(config.token, "GET", `/channels/${channelId}/messages/${refId}`);
+          isReplyToBot = ref.ok && ref.data?.author?.id === botId;
+        } catch {
+          /* reference gone or unreadable */
+        }
+      }
 
       let text: string | null = null;
       if (isMention) {
         text = content.replace(/^<@!?\d+>\s*/i, "").trim();
       } else if (isPrefix) {
         text = content.slice(prefix.length).trim();
+      } else if (isReplyToBot) {
+        text = content;
       } else if (isDM && config.bot?.respondToDMs) {
         text = content;
       } else {
         return;
       }
+
+      // Processing indicator: yellow circle while working, replaced by green
+      // circle once the reply has been sent (cleanup in finally).
+      await react(app, channelId, messageId, PROC_EMOJI);
+      statusStarted = true;
+
       if (!text) {
         const p = app.pool.status();
         await message.reply({
@@ -241,19 +338,47 @@ export function createClient(app: App): Client {
         return;
       }
 
-      // Model turn. History comes from the channel so follow-ups work.
+      // Model turn. History is filtered to the owner and the bot so context
+      // stays limited to the owner's DMs and summoning messages.
       const history = await historyFromChannel(
         message.channel as unknown as Parameters<typeof historyFromChannel>[0],
         Number(config.autonomy?.historyLimit) || 24,
-        client.user?.id ?? null,
+        botId,
         message.id,
+        ownerId || null,
       );
+
+      // Reasoning feed: every reasoning snippet / tool call / result goes to
+      // the channel truncated, in order, before the final reply.
+      let progressChain: Promise<void> = Promise.resolve();
+      const postProgress = (line: string) => {
+        progressChain = progressChain.then(async () => {
+          try {
+            await discordRest(config.token, "POST", `/channels/${channelId}/messages`, {
+              body: { content: line.slice(0, 1900), allowed_mentions: { parse: [] } },
+            });
+          } catch {
+            /* progress is best-effort */
+          }
+        });
+      };
+
       const out = await app.agent.run({
         text,
         history,
         guild: message.guild ? { id: message.guild.id, name: message.guild.name } : null,
         channel: { id: message.channelId, name: (message.channel as { name?: string }).name ?? undefined },
+        onProgress: (ev) => {
+          if (ev.kind === "reasoning") {
+            postProgress(`💭 ${trunc(ev.text, 300)}`);
+          } else if (ev.kind === "tool_call") {
+            postProgress(`🔧 ${ev.name}(${trunc(ev.arguments, 250)})`);
+          } else {
+            postProgress(`${ev.ok ? "↩" : "⚠"} ${ev.name} ${trunc(ev.preview, 250)}`);
+          }
+        },
       });
+      await progressChain;
       for (const part of chunkText(out.text)) {
         await message.reply({ content: part, allowedMentions: { parse: [] } });
       }
@@ -263,6 +388,11 @@ export function createClient(app: App): Client {
         await message.reply({ content: `Handler error: ${(err as Error)?.message ?? err}`.slice(0, 1900), allowedMentions: { parse: [] } });
       } catch {
         /* channel gone */
+      }
+    } finally {
+      if (statusStarted) {
+        await unreact(app, channelId, messageId, PROC_EMOJI);
+        await react(app, channelId, messageId, DONE_EMOJI);
       }
     }
   });
@@ -282,7 +412,7 @@ function helpText(): string {
     "`c!provider policy <rotate|never-stop>` — routing policy",
     "`c!ping` — gateway latency",
     "",
-    "Everything else goes to the model. Or ask in plain language: \"change your provider to openrouter\", \"create a profile that posts a digest every hour\".",
+    "Address the bot by mention, reply to one of its messages, or DM it. Everything else goes to the model.",
   ].join("\n");
 }
 

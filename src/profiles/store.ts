@@ -32,6 +32,8 @@ export const PROFILE_TEMPLATE = `// Runs once on activation. \`ctx\` is the enti
 //   ctx.onMemberLeave(async (m) => {})
 //   ctx.onReady(async (info) => {})        info: { user: { id, username, tag }, guilds: [{ id, name }], at }
 //   ctx.onTick(async (info) => {})         runs every autonomy.tickSeconds (default 30s)
+//   ctx.onInteraction(async (i) => {})     i: { id, token, type, data, guildId, channelId, userId, username, member, message, customId, commandName, componentType, values }
+//   ctx.onRaw("MESSAGE_CREATE", async (d) => {})   any raw gateway dispatch (case-insensitive); onRaw("*", packet) gets { t, d } for all
 // Timers:
 //   ctx.every(seconds, fn)                  repeating timer, cleared on deactivate
 //   ctx.after(ms, fn)                       one-shot timeout in milliseconds
@@ -42,6 +44,8 @@ export const PROFILE_TEMPLATE = `// Runs once on activation. \`ctx\` is the enti
 //   await ctx.http.get/post/put/patch/del/fetch(url, options)   sandboxed HTTP → { status, headers, body, json?, truncated }
 //   await ctx.send(channelId, content, extra?) / await ctx.reply(msg, content)
 //   ctx.discord.guild(id) / .channels(guildId) / .roles(guildId) / .members(guildId, limit?) / .member(guildId, userId) / .messages(channelId, limit?)
+//   ctx.discord.send(channelId, payload) / .respond(interactionId, token, body)
+//   await ctx.discord.api(method, path, body?, reason?)   raw Discord REST against any endpoint the bot token reaches
 // State & model:
 //   ctx.state.get(key) / .set(key, value) / .delete(key) / .keys() / .all() / .clear()   persisted across restarts
 //   await ctx.ask(prompt)                   one-shot model call, returns text

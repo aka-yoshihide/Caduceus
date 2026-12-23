@@ -39,7 +39,7 @@ export function registerProfileTools(registry: ToolRegistry, app: App): void {
       description:
         "Create a new profile. The code is the body of an async function receiving `ctx` (tools, http, events, timers, state, model, discord helpers). " +
         "Profiles run inside a vm sandbox: no require/import/fs/process — side effects go through ctx.tools.*, ctx.http.*, ctx.send, ctx.discord.*. " +
-        "Event hooks: onMessage, onMessageUpdate, onMessageDelete, onReactionAdd, onReactionRemove, onMemberJoin, onMemberLeave, onReady, onTick. " +
+        "Event hooks: onMessage, onMessageUpdate, onMessageDelete, onReactionAdd, onReactionRemove, onMemberJoin, onMemberLeave, onReady, onTick, onInteraction, onRaw. " +
         "Call profile_template for the full ctx reference. Set persistent=true to auto-activate on every bot start.",
       parameters: {
         type: "object",

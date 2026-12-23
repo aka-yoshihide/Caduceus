@@ -2,7 +2,7 @@
 
 A configurable Discord bot that the model can run and reconfigure itself.
 
-Caduceus gives a model a Discord server and a tool surface: it reads and sends messages, manages channels, roles and members, changes its own settings on request, routes between model providers, writes sandboxed JavaScript profiles that run inside the bot, schedules recurring prompts, searches the web, and calls any MCP server you connect.
+Caduceus gives a model a Discord server and a tool surface: every action the Discord gateway/API allows — messages with embeds, components, polls and stickers; channels, permission overwrites, threads and forum posts; roles, members, timeouts, kicks, bans and prunes; emojis, stickers, invites, webhooks; slash commands and interaction callbacks; audit logs; plus raw REST through `discord_api` for anything without a named tool. It also changes its own settings on request, routes between model providers, writes sandboxed JavaScript profiles that run inside the bot, schedules recurring prompts, searches the web, and calls any MCP server you connect.
 
 ```bash
 caduceus start
@@ -29,7 +29,7 @@ npm link             # gives you the `caduceus` command (or run: node dist/bin/c
 caduceus start
 ```
 
-First run walks through the model provider first (base URL, API key, model) and saves it, then asks for the bot token (hidden input), shows it masked, asks you to confirm, and saves it to `~/.caduceus/config.json`, then asks for your Discord user ID. With the user ID saved, the bot only answers that user's DMs and mentions; leave it blank to let anyone trigger it. It prints an invite link and starts. Later `caduceus start` boots straight away.
+First run walks through the model provider first (base URL, API key, model) and saves it, then asks for the bot token (hidden input), shows it masked, asks you to confirm, and saves it to `~/.caduceus/config.json`, then asks for your Discord user ID. With the user ID saved, the bot only answers that user's DMs and messages that summon it (mention, reply, or prefix) — and its conversation history only includes that user and its own replies; leave it blank to let anyone trigger it. It prints an invite link and starts. Later `caduceus start` boots straight away.
 
 5. Invite the bot with the printed link (or `caduceus invite`).
 
@@ -59,8 +59,9 @@ caduceus doctor     # node, token, provider reachability, profiles, mcp
 ```
 Discord message ──► active profiles' onMessage handlers   (immediate)
        │
-       └──► mention / prefix / DM ──► Agent loop
+       └──► mention / reply / prefix / DM ──► 🟡 reaction ──► Agent loop
                                         │  system prompt + recent channel history
+                                        │  reasoning + tool steps mirrored to channel
                                         ▼
                                  ProviderPool.chat()
                      rotate:     active → next → ring retry
@@ -68,9 +69,9 @@ Discord message ──► active profiles' onMessage handlers   (immediate)
                                         │
                                         ▼
                                  tool_calls ──► ToolRegistry
-                                        │       discord_* | web_* | settings_*
-                                        │       profile_* | schedule_* | mcp__*
-                                        └──► results back to model ──► final reply
+                                        │       discord_* (full gateway surface) | web_*
+                                        │       settings_* | profile_* | schedule_* | mcp__*
+                                        └──► results back to model ──► final reply ──► 🟢
 ```
 
 **Providers.** Every provider uses the OpenAI `/chat/completions` wire format. The pool has two policies:
@@ -98,6 +99,12 @@ ctx.onMemberJoin(async (m) => {
 ctx.onMemberLeave(async (m) => {});
 ctx.onReady(async (info) => { /* info: { user, guilds, at } */ });
 ctx.onTick(async (info) => { /* autonomy.tickSeconds cadence */ });
+ctx.onInteraction(async (i) => {
+  // i: { id, token, type, data, guildId, channelId, userId, username, member,
+  //      message, customId, commandName, componentType, values }
+});
+ctx.onRaw("MESSAGE_CREATE", async (d) => { /* any gateway dispatch, case-insensitive */ });
+ctx.onRaw("*", async (packet) => { /* { t, d } for every dispatch */ });
 
 ctx.every(300, async () => { /* repeating timer, seconds; cleared on deactivate */ });
 ctx.after(5000, async () => { /* one-shot timer, milliseconds */ });
@@ -109,9 +116,11 @@ await ctx.sleep(1000);      // tracked delay, ms
 //                                     sandboxed fetch: http(s) only, timeout + size cap,
 //                                     returns { status, headers, body, json?, truncated }
 //   await ctx.send(channelId, content, extra?)
-//   await ctx.reply(msg, content)
+//   await ctx.reply(msg, content)    // extra carries embeds, components, poll, ...
 //   ctx.discord.guild(id) / .channels(guildId) / .roles(guildId) / .members(guildId, limit?)
 //   ctx.discord.member(guildId, userId) / .messages(channelId, limit?)
+//   ctx.discord.send(channelId, payload) / .respond(interactionId, token, body)
+//   await ctx.discord.api(method, path, body?, reason?)   raw Discord REST, any endpoint
 //   ctx.state.get(key) / .set(key, value) / .delete(key) / .keys() / .all() / .clear()
 //                                     persisted to disk, survives restarts
 //   await ctx.ask(prompt)             one-shot model call, returns text
@@ -121,7 +130,7 @@ await ctx.sleep(1000);      // tracked delay, ms
 //   ctx.profile                       { name, slug }
 ```
 
-Profiles are managed by tools: `profile_create`, `profile_update`, `profile_delete`, `profile_merge` (concatenates source profiles' code into a target), `profile_activate`, `profile_deactivate`, `profile_list`, `profile_get`, `profile_test`, `profile_template`. `persistent: true` re-activates a profile on every boot. Active profiles receive every non-bot message and gateway event the bot can see; each profile filters what it cares about. `profile_template` prints the full live surface.
+Profiles are managed by tools: `profile_create`, `profile_update`, `profile_delete`, `profile_merge` (concatenates source profiles' code into a target), `profile_activate`, `profile_deactivate`, `profile_list`, `profile_get`, `profile_test`, `profile_template`. `persistent: true` re-activates a profile on every boot. Active profiles receive every non-bot message, plus reaction, member, interaction, ready, tick and raw gateway dispatch events the bot can see; each profile filters what it cares about. `profile_template` prints the full live surface.
 
 **Autonomy.** Two loops you configure:
 
@@ -134,7 +143,7 @@ Profiles are managed by tools: `profile_create`, `profile_update`, `profile_dele
 
 | group | tools |
 | --- | --- |
-| Discord | `discord_list_guilds`, `discord_guild_info`, `discord_list_channels`, `discord_get_messages`, `discord_send_message`, `discord_edit_message`, `discord_delete_message`, `discord_add_reaction`, `discord_list_roles`, `discord_create_role`, `discord_add_role`, `discord_remove_role`, `discord_list_members`, `discord_member_info`, `discord_timeout_member`, `discord_kick_member`, `discord_create_channel`, `discord_delete_channel`, `discord_rename_channel`, `discord_send_dm` |
+| Discord | Full gateway surface over REST: guilds (`discord_list_guilds`, `discord_guild_info`, `discord_modify_guild`, `discord_audit_log`, `discord_list_voice_regions`), channels and permission overwrites (`discord_list_channels`, `discord_get_channel`, `discord_create_channel`, `discord_modify_channel`, `discord_rename_channel`, `discord_delete_channel`, `discord_edit_channel_permissions`, `discord_delete_channel_permissions`), messages (`discord_get_messages`, `discord_fetch_message`, `discord_send_message`, `discord_edit_message`, `discord_delete_message`, `discord_bulk_delete_messages`, `discord_add_reaction`, `discord_remove_reaction`, `discord_pin_message`, `discord_unpin_message`, `discord_list_pins`, `discord_crosspost_message`, `discord_trigger_typing`), interactions and slash commands (`discord_respond_interaction`, `discord_followup_interaction`, `discord_edit_interaction_response`, `discord_delete_interaction_response`, `discord_register_commands`, `discord_list_commands`, `discord_delete_command`), threads and forums (`discord_start_thread_from_message`, `discord_create_thread`, `discord_create_forum_post`, `discord_list_active_threads`, `discord_list_archived_threads`, `discord_join_thread`, `discord_leave_thread`, `discord_list_thread_members`, `discord_add_thread_member`, `discord_remove_thread_member`), roles and members (`discord_list_roles`, `discord_create_role`, `discord_edit_role`, `discord_delete_role`, `discord_add_role`, `discord_remove_role`, `discord_list_members`, `discord_member_info`, `discord_modify_member`, `discord_timeout_member`, `discord_kick_member`, `discord_ban_member`, `discord_unban_member`, `discord_list_bans`, `discord_prune_members`), emojis/stickers/invites/webhooks (`discord_list_emojis`, `discord_create_emoji`, `discord_delete_emoji`, `discord_list_stickers`, `discord_list_invites`, `discord_create_invite`, `discord_delete_invite`, `discord_list_webhooks`, `discord_create_webhook`, `discord_delete_webhook`, `discord_execute_webhook`), DMs (`discord_send_dm`), and the escape hatch `discord_api` for any REST endpoint the bot token can reach |
 | Web | `web_search` (DuckDuckGo HTML endpoint, no key), `fetch_url` (HTML stripped, capped) |
 | Self-config | `settings_get`, `settings_set`, `provider_add` |
 | Profiles | `profile_list`, `profile_get`, `profile_create`, `profile_template`, `profile_update`, `profile_delete`, `profile_merge`, `profile_activate`, `profile_deactivate`, `profile_test` |
@@ -165,7 +174,7 @@ schedules.json         scheduled prompts
 
 ## How to use
 
-Address the bot by mention, DM, or the configured prefix (default `c!`). Anything that is not a built-in command goes to the model, which sees the server context, recent channel history, the tool list, active profiles and current config.
+Address the bot by mention, by replying to one of its messages, by DM, or with the configured prefix (default `c!`). Anything that is not a built-in command goes to the model, which sees the server context, recent channel history (limited to the owner's messages and the bot's own when `bot.ownerId` is set), the tool list, active profiles and current config. While a request is processing, the bot reacts 🟡 to the message; each reasoning snippet, tool call and tool result is posted into the channel as it happens, and the reaction becomes 🟢 once the reply is sent.
 
 **Things you can ask it to do** — these are examples of the tool surface, not defaults:
 
@@ -180,6 +189,12 @@ Address the bot by mention, DM, or the configured prefix (default `c!`). Anythin
 | profiles | "Write a profile that does X on every message in #y, activate it, make it persistent", "Merge profile A into B", "Show me profile A's code" | `profile_*` tools |
 | recurring | "Every 10 minutes check #support and answer anything unanswered", "Every hour post a status summary" | `schedule_add` / profiles with `ctx.every` |
 | external tools | "Use the filesystem MCP to list C:\data" | `mcp__*` tools |
+| embeds & components | "Post the changelog as an embed with two buttons", "Add a select menu with the project list" | `discord_send_message` with `embeds` / `components` |
+| slash commands & interactions | "Register a /poll slash command", "Handle the button custom_id and reply with a modal" | `discord_register_commands`, `discord_respond_interaction`, profiles with `ctx.onInteraction` / `ctx.onRaw` |
+| threads & forums | "Start a thread on that message", "Create a forum post tagged 'help'" | `discord_start_thread_from_message`, `discord_create_forum_post` |
+| moderation & layout | "Ban this user and clear the last day of messages", "Give @Mods Send Messages here, deny it to @new" | `discord_ban_member`, `discord_bulk_delete_messages`, `discord_edit_channel_permissions` |
+| webhooks & invites | "Create a webhook here and post through it", "Make an invite that expires in 1 hour" | `discord_create_webhook`, `discord_execute_webhook`, `discord_create_invite` |
+| anything else Discord allows | "Call POST /guilds/{id}/scheduled-events with this body" | `discord_api` |
 
 **Built-in commands** (work without a model configured):
 

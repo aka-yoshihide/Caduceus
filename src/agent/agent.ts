@@ -8,6 +8,11 @@ import type { ChatMessage, ToolCall } from "../providers/openai-compat.js";
 
 const MAX_TOOL_RESULT_CHARS = 8000;
 
+export type AgentProgress =
+  | { kind: "reasoning"; text: string }
+  | { kind: "tool_call"; name: string; arguments: string }
+  | { kind: "tool_result"; name: string; ok: boolean; preview: string };
+
 export interface AgentRunOptions {
   text: string;
   history?: ChatMessage[];
@@ -15,6 +20,7 @@ export interface AgentRunOptions {
   channel?: { id?: string; name?: string } | null;
   profileName?: string | null;
   maxSteps?: number;
+  onProgress?: (ev: AgentProgress) => void | Promise<void>;
 }
 
 export class Agent {
@@ -31,6 +37,16 @@ export class Agent {
       { role: "user", content: String(text ?? "") },
     ];
     const toolTrace: { name: string; ok: boolean; error?: string }[] = [];
+    // Progress fan-out never throws into the loop; a dead channel must not
+    // kill the model turn.
+    const progress = async (ev: AgentProgress): Promise<void> => {
+      if (!opts.onProgress) return;
+      try {
+        await opts.onProgress(ev);
+      } catch {
+        /* ignore progress failures */
+      }
+    };
 
     for (let step = 1; step <= steps; step++) {
       let out;
@@ -45,6 +61,13 @@ export class Agent {
 
       const message = out.message || {};
       const calls: ToolCall[] = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      const reasoning = typeof (message as { reasoning_content?: unknown }).reasoning_content === "string"
+        ? String((message as { reasoning_content?: string }).reasoning_content)
+        : "";
+      if (reasoning.trim()) await progress({ kind: "reasoning", text: reasoning.trim() });
+      if (calls.length && typeof message.content === "string" && message.content.trim()) {
+        await progress({ kind: "reasoning", text: message.content.trim() });
+      }
 
       if (!calls.length) {
         const finalText = typeof message.content === "string" ? message.content : "";
@@ -59,6 +82,7 @@ export class Agent {
 
       for (const call of calls) {
         const name = call.function?.name || "";
+        await progress({ kind: "tool_call", name, arguments: call.function?.arguments ?? "" });
         let args: Record<string, unknown> = {};
         let argError: string | null = null;
         try {
@@ -74,6 +98,12 @@ export class Agent {
         }
         toolTrace.push({ name, ok: envelope.ok, error: envelope.ok ? undefined : envelope.error });
         const resultText = toolResultToText(envelope);
+        await progress({
+          kind: "tool_result",
+          name,
+          ok: envelope.ok,
+          preview: envelope.ok ? resultText : String(envelope.error ?? "error"),
+        });
         messages.push({
           role: "tool",
           tool_call_id: call.id || `call_${step}_${toolTrace.length}`,
@@ -95,13 +125,16 @@ export class Agent {
 }
 
 // Convert recent Discord channel messages into chat history for the model.
-// Bot messages become assistant turns; everyone else becomes user turns
-// prefixed with their name so the model can tell speakers apart.
+// Bot messages become assistant turns; other speakers become user turns
+// prefixed with their name. With ownerId set, only the bot's own turns and
+// that owner's turns enter context — the bot's context is its DMs with the
+// owner and messages that summon it, nothing else.
 export async function historyFromChannel(
   channel: { messages: { fetch: (opts: Record<string, unknown>) => Promise<Map<string, { createdTimestamp: number; author?: { id: string; username?: string; bot?: boolean }; content: string }>> } } | null,
   limit = 24,
   botUserId: string | null = null,
   beforeId: string | null = null,
+  ownerId: string | null = null,
 ): Promise<ChatMessage[]> {
   if (!channel?.messages?.fetch) return [];
   let fetched;
@@ -117,6 +150,8 @@ export async function historyFromChannel(
   for (const m of ordered) {
     if (m.author?.id === botUserId) {
       if (m.content) history.push({ role: "assistant", content: m.content });
+    } else if (ownerId && m.author?.id !== ownerId) {
+      continue;
     } else if (m.content) {
       history.push({ role: "user", content: `${m.author?.username ?? "user"}: ${m.content}` });
     }

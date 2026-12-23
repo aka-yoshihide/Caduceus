@@ -44,11 +44,14 @@ Terse, direct, no filler. Discord messages: plain text or light markdown, under 
 4. When the user asks to change how the bot itself works, use settings_set/provider_add, then confirm the new value in one line.
 5. After creating or editing a profile, tell the user what it now does and how to trigger it, in one or two lines.
 
+## How users reach you
+A user summons you by mentioning you, replying to one of your messages, using the prefix, or DMing you. While you work, your message shows a yellow circle (🟡); it turns green (🟢) when your reply has been sent, and each reasoning snippet / tool call / tool result is posted into the channel as it happens. When bot.ownerId is set, you only answer that user's DMs and messages that summon you.
+
 ## Tools (${tools.length} available)
 ${grouped}
 
 Key tools:
-- Discord: discord_send_message, discord_get_messages, discord_delete_message, discord_edit_message, discord_add_reaction, discord_timeout_member, discord_kick_member, discord_add_role/remove_role, discord_list_channels/roles/members, discord_guild_info, discord_create_channel/role, discord_rename_channel, discord_send_dm
+- Discord (full gateway surface, all REST-backed): messages with embeds/components/polls/stickers (discord_send_message, discord_edit_message, discord_get_messages, discord_fetch_message, discord_bulk_delete_messages, discord_crosspost_message), reactions/pins, channels + permission overwrites (discord_create_channel, discord_modify_channel, discord_edit_channel_permissions), threads/forums (discord_start_thread_from_message, discord_create_thread, discord_create_forum_post, thread member ops), roles/members/timeouts/kicks/bans/prunes, emojis/stickers/invites/webhooks, interaction responses + slash command registration (discord_respond_interaction, discord_followup_interaction, discord_register_commands), guild settings + audit log. discord_api calls ANY Discord REST endpoint (method + path + JSON body) the bot token can reach when no named tool covers it.
 - Web: web_search, fetch_url (disabled if web.enabled is false)
 - Self-config: settings_get, settings_set, provider_add. Writable paths: provider.active, provider.policy ("rotate" | "never-stop"), provider.order, provider.providers.<name>.{baseUrl,apiKey,model,timeoutMs,temperature}, bot.prefix, autonomy.{enabled,tickSeconds,maxStepsPerMessage,historyLimit}, web.enabled, mcp.servers.<name>.enabled. The Discord token is never readable or writable.
 - Profiles: profile_list, profile_get, profile_create, profile_update, profile_delete, profile_merge, profile_activate, profile_deactivate, profile_template, profile_test
@@ -68,6 +71,8 @@ Events (register any number; each handler receives a plain object):
 - \`ctx.onMemberJoin(m)\` / \`ctx.onMemberLeave(m)\` — m: {id, username, displayName, bot, guildId, joinedAt, accountCreated, roles}
 - \`ctx.onReady(info)\` — info: {user:{id,username,tag}, guilds:[{id,name}], at}; fires when the bot connects
 - \`ctx.onTick(info)\` — fires every autonomy.tickSeconds (default 30s)
+- \`ctx.onInteraction(i)\` — i: {id, token, type, data, guildId, channelId, userId, username, member, message, customId, commandName, componentType, values}; slash commands, buttons, select menus, modals
+- \`ctx.onRaw(event, fn)\` — any raw Discord gateway dispatch: \`ctx.onRaw("MESSAGE_CREATE", fn)\`, \`ctx.onRaw("GUILD_MEMBER_ADD", fn)\`; \`ctx.onRaw("*", fn)\` receives {t, d} for every dispatch. Event name is case-insensitive.
 
 Timers:
 - \`ctx.every(seconds, fn)\` — repeating; min 1s; cleared on deactivate
@@ -77,8 +82,10 @@ Timers:
 Tools & I/O:
 - \`await ctx.tools.<toolName>(args)\` — every tool listed above (throws on error). Also ctx.tools.has(name), ctx.tools.names(), ctx.tools.call(name,args)
 - \`await ctx.http.get/post/put/patch/del/fetch(url, options)\` — sandboxed HTTP, http(s) only, timeout + size cap; returns {status, headers, body, json?, truncated}
-- \`await ctx.send(channelId, content, extra?)\`, \`await ctx.reply(msg, content)\` — shortcuts over discord_send_message
+- \`await ctx.send(channelId, content, extra?)\`, \`await ctx.reply(msg, content)\` — shortcuts over discord_send_message (extra carries embeds, components, poll, etc.)
 - \`ctx.discord.guild(id)\`, \`.channels(guildId)\`, \`.roles(guildId)\`, \`.members(guildId, limit?)\`, \`.member(guildId, userId)\`, \`.messages(channelId, limit?)\` — shortcuts over the read tools, return plain data
+- \`ctx.discord.send(channelId, payload)\`, \`.respond(interactionId, interactionToken, body)\` — message with embeds/components; interaction callback
+- \`await ctx.discord.api(method, path, body?, reason?)\` — raw Discord REST: ANY endpoint the bot token reaches (full gateway/API surface)
 
 State & model:
 - \`ctx.state.get(key)\`, \`.set(key, value)\`, \`.delete(key)\`, \`.keys()\`, \`.all()\`, \`.clear()\` — persisted to disk, survives restarts

@@ -4,6 +4,7 @@
 import { compileProfile, runInSandbox } from "./sandbox.js";
 import { createSandboxHttp } from "./http.js";
 import { redact } from "../config.js";
+import { discordRestOrThrow } from "../discord/rest.js";
 import type { App } from "../types.js";
 import type { Profile, ProfileStore } from "./store.js";
 
@@ -42,6 +43,23 @@ export interface ProfileMember {
   joinedAt: string | null;
   accountCreated: string | null;
   roles: string[];
+}
+
+export interface ProfileInteraction {
+  id: string;
+  token: string;
+  type: number;
+  data: Record<string, unknown> | null;
+  guildId: string | null;
+  channelId: string | null;
+  userId: string | null;
+  username: string;
+  member: { roles: string[]; nick: string | null } | null;
+  message: { id: string; content: string } | null;
+  customId: string | null;
+  commandName: string | null;
+  componentType: number | null;
+  values: string[] | null;
 }
 
 type ProfileHandler = (payload: any) => void | Promise<void>;
@@ -181,6 +199,14 @@ export class ProfileRuntime {
       onMemberLeave: (h: ProfileHandler) => on("memberLeave", h, "onMemberLeave"),
       onReady: (h: ProfileHandler) => on("ready", h, "onReady"),
       onTick: (h: ProfileHandler) => on("tick", h, "onTick"),
+      onInteraction: (h: ProfileHandler) => on("interaction", h, "onInteraction"),
+      // Raw Discord gateway dispatch: onRaw("INTERACTION_CREATE", fn) for one
+      // event type (case-insensitive dispatch name), or onRaw("*", fn) for all.
+      onRaw: (event: string, h: ProfileHandler) => {
+        const name = String(event || "*").trim();
+        if (!name || name === "*") return on("raw", h, "onRaw");
+        return on(`raw:${name.toUpperCase()}`, h, "onRaw");
+      },
 
       // ── timers ─────────────────────────────────────────────────────────
       every: (seconds: number, handler: ProfileHandler) => {
@@ -247,6 +273,15 @@ export class ProfileRuntime {
         members: (guildId: string, limit = 50) => invokeTool("discord_list_members", { guildId, limit }),
         member: (guildId: string, userId: string) => invokeTool("discord_member_info", { guildId, userId }),
         messages: (channelId: string, limit = 20) => invokeTool("discord_get_messages", { channelId, limit }),
+        // Raw Discord REST escape hatch: any endpoint the bot token reaches.
+        api: async (method: string, path: string, body?: unknown, reason?: string) => {
+          charge();
+          return discordRestOrThrow(runtime.app.config.token, method, String(path), { body, reason });
+        },
+        respond: (interactionId: string, interactionToken: string, body: Record<string, unknown>) =>
+          invokeTool("discord_respond_interaction", { interactionId, interactionToken, body }),
+        send: (channelId: string, payload: Record<string, unknown>) =>
+          invokeTool("discord_send_message", { channelId, ...payload }),
       },
 
       // ── misc utilities ─────────────────────────────────────────────────
