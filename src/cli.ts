@@ -23,7 +23,7 @@ import { ProfileStore } from "./profiles/store.js";
 
 const VERSION = "0.1.0";
 
-function flag(args, name) {
+function flag(args: string[], name: string): string | boolean | null {
   const i = args.indexOf(name);
   if (i === -1) return null;
   const v = args[i + 1];
@@ -31,11 +31,11 @@ function flag(args, name) {
   return v && !v.startsWith("--") ? v : true;
 }
 
-function positional(args) {
+function positional(args: string[]): string[] {
   return args.filter((a) => !a.startsWith("--"));
 }
 
-function clientIdFromToken(token) {
+function clientIdFromToken(token: string): string | null {
   try {
     const first = String(token).split(".")[0];
     const decoded = Buffer.from(first, "base64").toString("utf8");
@@ -50,43 +50,48 @@ function createPrompter() {
   // Non-TTY (piped stdin): readline emits 'line' for every line as soon as
   // the chunk arrives, before the next question is asked. Queue lines and
   // resolve questions from the queue so piped wizard input never gets lost.
-  let rl = null;
-  const pending = [];
-  const queued = [];
+  let rl: ReturnType<typeof createInterface> | null = null;
+  const pending: ((v: string) => void)[] = [];
+  const queued: string[] = [];
   const ensurePipe = () => {
-    if (rl) return;
+    if (rl) return rl;
     rl = createInterface({ input: process.stdin, terminal: false });
-    rl.on("line", (line) => {
+    rl.on("line", (line: string) => {
       const value = String(line).trim();
-      if (pending.length) pending.shift()(value);
+      const next = pending.shift();
+      if (next) next(value);
       else queued.push(value);
     });
     rl.on("close", () => {
-      while (pending.length) pending.shift()("");
+      while (pending.length) {
+        const next = pending.shift();
+        if (next) next("");
+      }
     });
+    return rl;
   };
-  const askPiped = (question) => {
+  const askPiped = (question: string) => {
     ensurePipe();
     process.stdout.write(question);
     if (queued.length) {
       process.stdout.write("\n");
-      return Promise.resolve(queued.shift());
+      return Promise.resolve(queued.shift()!);
     }
-    return new Promise((resolve) => pending.push(resolve));
+    return new Promise<string>((resolve) => pending.push(resolve));
   };
 
-  const ask = (question) => {
+  const ask = (question: string): Promise<string> => {
     if (!isTTY) return askPiped(question);
     return new Promise((resolve) => {
       const r = createInterface({ input: process.stdin, output: process.stdout });
-      r.question(question, (answer) => {
+      r.question(question, (answer: string) => {
         r.close();
         resolve(String(answer).trim());
       });
     });
   };
 
-  const askHidden = (question) => {
+  const askHidden = (question: string): Promise<string> => {
     if (!isTTY) return ask(question);
     return new Promise((resolve) => {
       const stdin = process.stdin;
@@ -102,7 +107,7 @@ function createPrompter() {
         stdin.setRawMode(Boolean(wasRaw));
         stdin.pause();
       };
-      const onData = (ch) => {
+      const onData = (ch: string) => {
         for (const c of ch) {
           if (c === "\u0003") {
             cleanup();
@@ -140,7 +145,7 @@ function createPrompter() {
   return { ask, askHidden, close };
 }
 
-async function wizard(home) {
+async function wizard(home: string) {
   const p = createPrompter();
   try {
     let config = loadConfig(home);
@@ -190,7 +195,7 @@ async function wizard(home) {
   }
 }
 
-function providerHint(config) {
+function providerHint(config: ReturnType<typeof loadConfig>) {
   const st = resolveProvider(config);
   if (!st) return;
   if (!st.baseUrl) {
@@ -205,7 +210,7 @@ function providerHint(config) {
   }
 }
 
-async function cmdStart(args, home) {
+async function cmdStart(args: string[], home: string) {
   let config = loadConfig(home);
   if (!config.token || flag(args.slice(), "--setup") === true) {
     config = await wizard(home);
@@ -246,10 +251,10 @@ async function cmdStart(args, home) {
   setInterval(() => {}, 1 << 30);
 }
 
-async function cmdDoctor(home) {
+async function cmdDoctor(home: string) {
   const config = loadConfig(home);
-  const checks = [];
-  const add = (name, ok, detail) => checks.push({ name, ok, detail });
+  const checks: { name: string; ok: boolean; detail?: string }[] = [];
+  const add = (name: string, ok: boolean, detail?: string) => checks.push({ name, ok, detail });
 
   add("node version", Number(process.versions.node.split(".")[0]) >= 20, process.versions.node);
   add("discord token", Boolean(config.token), config.token ? `saved (${config.token.slice(0, 6)}…)` : "missing — run caduceus setup");
@@ -267,7 +272,7 @@ async function cmdDoctor(home) {
       });
       add("provider reachable", res.status < 500, `GET /models → HTTP ${res.status}`);
     } catch (err) {
-      add("provider reachable", false, err?.message ?? "fetch failed");
+      add("provider reachable", false, (err as Error)?.message ?? "fetch failed");
     }
   }
 
@@ -277,7 +282,7 @@ async function cmdDoctor(home) {
   for (const p of profiles) {
     try {
       const { validateProfileCode } = await import("./profiles/store.js");
-      validateProfileCode(p.codeLength ? store.get(p.slug).code : "");
+      validateProfileCode(p.codeLength ? store.get(p.slug)!.code : "");
     } catch {
       broken++;
     }
@@ -288,7 +293,19 @@ async function cmdDoctor(home) {
   add("mcp servers", true, Object.keys(mcpServers).length ? Object.keys(mcpServers).join(", ") : "none configured");
 
   try {
-    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    // cli.js lives in dist/src (built) or src (source); package.json is two
+    // levels up in both cases relative to the project root.
+    const candidates = ["../../package.json", "../package.json"];
+    let pkg: { name: string; version: string } | null = null;
+    for (const rel of candidates) {
+      try {
+        pkg = JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
+        break;
+      } catch {
+        /* try next */
+      }
+    }
+    if (!pkg) throw new Error("not found");
     add("package", pkg.name === "caduceus", `${pkg.name}@${pkg.version}`);
   } catch {
     add("package", false, "package.json unreadable");
@@ -301,7 +318,7 @@ async function cmdDoctor(home) {
   if (failed.length) process.exitCode = 1;
 }
 
-function cmdProvider(args, home) {
+function cmdProvider(args: string[], home: string) {
   const config = loadConfig(home);
   const [sub, name] = positional(args);
   const subL = (sub || "list").toLowerCase();
@@ -326,7 +343,7 @@ function cmdProvider(args, home) {
     return;
   }
   if (subL === "policy") {
-    if (!["rotate", "never-stop"].includes(name)) {
+    if (name !== "rotate" && name !== "never-stop") {
       console.error("usage: caduceus provider policy <rotate|never-stop>");
       process.exitCode = 1;
       return;
@@ -366,7 +383,7 @@ function cmdProvider(args, home) {
   process.exitCode = 1;
 }
 
-function cmdProfile(args, home) {
+function cmdProfile(args: string[], home: string) {
   const store = new ProfileStore(`${home}/profiles`);
   const [sub, name] = positional(args);
   const subL = (sub || "list").toLowerCase();
@@ -377,7 +394,7 @@ function cmdProfile(args, home) {
     return;
   }
   if (subL === "show") {
-    const p = store.get(name);
+    const p = name ? store.get(name) : null;
     if (!p) {
       console.error(`profile not found: ${name}`);
       process.exitCode = 1;
@@ -389,7 +406,7 @@ function cmdProfile(args, home) {
     return;
   }
   if (subL === "delete") {
-    const r = store.remove(name);
+    const r = store.remove(name ?? "");
     console.log(`removed ${r.removed}`);
     return;
   }
@@ -397,7 +414,7 @@ function cmdProfile(args, home) {
   process.exitCode = 1;
 }
 
-function cmdMcp(args, home) {
+function cmdMcp(args: string[], home: string) {
   const config = loadConfig(home);
   config.mcp ||= { servers: {} };
   const [sub, name] = positional(args);
@@ -411,7 +428,7 @@ function cmdMcp(args, home) {
     return;
   }
   if (subL === "enable" || subL === "disable") {
-    const server = config.mcp.servers[name];
+    const server = name ? config.mcp.servers[name] : undefined;
     if (!server) {
       console.error(`unknown mcp server: ${name}`);
       process.exitCode = 1;
@@ -432,7 +449,7 @@ function cmdMcp(args, home) {
       process.exitCode = 1;
       return;
     }
-    const env = {};
+    const env: Record<string, string> = {};
     if (typeof envStr === "string") {
       for (const pair of envStr.split(",")) {
         const i = pair.indexOf("=");
@@ -453,7 +470,7 @@ function cmdMcp(args, home) {
   process.exitCode = 1;
 }
 
-function cmdInvite(home) {
+function cmdInvite(home: string) {
   const config = loadConfig(home);
   const id = clientIdFromToken(config.token);
   if (!id) {
@@ -487,7 +504,7 @@ Global option: --home <dir> (default $CADUCEUS_HOME or ~/.caduceus)
 `);
 }
 
-export async function main(argv) {
+export async function main(argv: string[]) {
   const raw = [...argv];
   let finalHome = resolveHome();
   const homeIdx = raw.indexOf("--home");

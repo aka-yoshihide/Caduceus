@@ -5,25 +5,42 @@
 //   never-stop — stay on the active provider, retry forever with exponential
 //                backoff + jitter. A 429 is a delay, never an error to the caller.
 // Every chat call resolves; it does not return "sorry" because a provider was busy.
-import { resolveProvider } from "../config.js";
-import { chatCompletion, ProviderError } from "./openai-compat.js";
+import { resolveProvider, type CaduceusConfig } from "../config.js";
+import { chatCompletion, ProviderError, type ChatMessage, type ToolSpec } from "./openai-compat.js";
+import type { Logger } from "../logger.js";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export type { Logger };
+
+export interface AppLike {
+  config: CaduceusConfig;
+  log: Logger;
+}
+
+interface PoolEvent {
+  type: string;
+  at: number;
+  [key: string]: unknown;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class ProviderPool {
-  constructor({ getConfig, log }) {
+  private getConfig: () => CaduceusConfig;
+  log: Logger;
+  private cooldownUntil = new Map<string, number>(); // provider name -> epoch ms
+  private listeners = new Set<(e: PoolEvent) => void>();
+
+  constructor({ getConfig, log }: { getConfig: () => CaduceusConfig; log: Logger }) {
     this.getConfig = getConfig;
     this.log = log;
-    this.cooldownUntil = new Map(); // provider name -> epoch ms
-    this.listeners = new Set();
   }
 
-  onEvent(fn) {
+  onEvent(fn: (e: PoolEvent) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
 
-  emit(type, data) {
+  private emit(type: string, data: Record<string, unknown>): void {
     for (const fn of this.listeners) {
       try {
         fn({ type, at: Date.now(), ...data });
@@ -36,7 +53,7 @@ export class ProviderPool {
   // Ordered candidate list for a call: active provider first, then the rest
   // of `provider.order`. Unresolved/empty entries are still included so the
   // caller gets a clear "base_url_missing" error rather than silence.
-  candidates() {
+  candidates(): string[] {
     const config = this.getConfig();
     const active = config.provider.active;
     const order = Array.isArray(config.provider.order) ? config.provider.order : [];
@@ -44,7 +61,10 @@ export class ProviderPool {
     return names.filter((n) => config.provider.providers?.[n]);
   }
 
-  async chat(messages, opts = {}) {
+  async chat(
+    messages: ChatMessage[],
+    opts: { tools?: ToolSpec[]; temperature?: number } = {},
+  ): Promise<{ message: ChatMessage; usage: unknown; provider: string }> {
     const config = this.getConfig();
     const policy = config.provider.policy === "never-stop" ? "never-stop" : "rotate";
     const retry = config.provider.retry || { baseMs: 1000, maxMs: 60000 };
@@ -55,7 +75,11 @@ export class ProviderPool {
     return this.chatRotate(messages, opts, retry);
   }
 
-  async chatNeverStop(messages, opts, retry) {
+  private async chatNeverStop(
+    messages: ChatMessage[],
+    opts: { tools?: ToolSpec[]; temperature?: number },
+    retry: { baseMs?: number; maxMs?: number },
+  ): Promise<{ message: ChatMessage; usage: unknown; provider: string }> {
     const config = this.getConfig();
     const name = config.provider.active;
     const provider = resolveProvider(config, name);
@@ -70,18 +94,23 @@ export class ProviderPool {
         this.emit("success", { provider: name, attempts: attempt + 1 });
         return { ...out, provider: name };
       } catch (err) {
+        const e = err as ProviderError;
         attempt++;
-        const wait = backoff(attempt, err.retryAfter, retry);
-        this.emit("retry", { provider: name, policy: "never-stop", attempt, code: err.code, waitMs: wait, message: err.message });
+        const wait = backoff(attempt, e.retryAfterMs, retry);
+        this.emit("retry", { provider: name, policy: "never-stop", attempt, code: e.code, waitMs: wait, message: e.message });
         this.log.warn(
-          `[never-stop] ${name} ${err.code ?? "error"} (attempt ${attempt}) — retrying in ${Math.round(wait / 100) / 10}s: ${err.message}`,
+          `[never-stop] ${name} ${e.code ?? "error"} (attempt ${attempt}) — retrying in ${Math.round(wait / 100) / 10}s: ${e.message}`,
         );
         await sleep(wait);
       }
     }
   }
 
-  async chatRotate(messages, opts, retry) {
+  private async chatRotate(
+    messages: ChatMessage[],
+    opts: { tools?: ToolSpec[]; temperature?: number },
+    retry: { baseMs?: number; maxMs?: number },
+  ): Promise<{ message: ChatMessage; usage: unknown; provider: string }> {
     let round = 0;
     for (;;) {
       round++;
@@ -90,7 +119,7 @@ export class ProviderPool {
       const now = Date.now();
       const fresh = list.filter((n) => (this.cooldownUntil.get(n) ?? 0) <= now);
       const ordered = fresh.length ? fresh : list;
-      let lastErr = null;
+      let lastErr: ProviderError | null = null;
       let sawRetryable = false;
 
       for (const name of ordered) {
@@ -102,12 +131,13 @@ export class ProviderPool {
           this.emit("success", { provider: name, rounds: round });
           return { ...out, provider: name };
         } catch (err) {
-          lastErr = err;
-          if (err.retryable) sawRetryable = true;
-          const wait = backoff(1, err.retryAfter, retry);
+          const e = err as ProviderError;
+          lastErr = e;
+          if (e.retryable) sawRetryable = true;
+          const wait = backoff(1, e.retryAfterMs, retry);
           this.cooldownUntil.set(name, Date.now() + wait);
-          this.emit("fail", { provider: name, policy: "rotate", code: err.code, cooldownMs: wait, message: err.message });
-          this.log.warn(`[rotate] ${name} failed (${err.code ?? "error"}) — cooldown ${Math.round(wait / 100) / 10}s: ${err.message}`);
+          this.emit("fail", { provider: name, policy: "rotate", code: e.code, cooldownMs: wait, message: e.message });
+          this.log.warn(`[rotate] ${name} failed (${e.code ?? "error"}) — cooldown ${Math.round(wait / 100) / 10}s: ${e.message}`);
         }
       }
 
@@ -141,7 +171,7 @@ export class ProviderPool {
 }
 
 // Exponential backoff capped at maxMs, honoring retry-after, with equal jitter.
-export function backoff(attempt, retryAfterMs, retry = {}) {
+export function backoff(attempt: number, retryAfterMs: number | null, retry: { baseMs?: number; maxMs?: number } = {}): number {
   const base = retry.baseMs ?? 1000;
   const max = retry.maxMs ?? 60000;
   const raw = Math.min(max, base * 2 ** Math.min(attempt - 1, 12));

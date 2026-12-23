@@ -1,6 +1,9 @@
 // Schedule tools for the model: run a prompt on an interval, optionally
 // posting the result to a Discord channel. Backed by the Scheduler.
-export function registerScheduleTools(registry, app) {
+import type { App } from "../types.js";
+import type { ToolRegistry } from "./registry.js";
+
+export function registerScheduleTools(registry: ToolRegistry, app: App): void {
   registry
     .define("schedule_add", {
       description:
@@ -15,7 +18,13 @@ export function registerScheduleTools(registry, app) {
         },
         required: ["name", "prompt", "everySeconds"],
       },
-      run: async (args) => app.scheduler.add(args),
+      run: async (args) =>
+        app.scheduler.add({
+          name: String(args["name"]),
+          everySeconds: Number(args["everySeconds"]),
+          prompt: String(args["prompt"]),
+          channelId: args["channelId"] != null ? String(args["channelId"]) : null,
+        }),
     })
     .define("schedule_list", {
       description: "List all scheduled prompts with their interval and next run time.",
@@ -29,6 +38,6 @@ export function registerScheduleTools(registry, app) {
         properties: { name: { type: "string" } },
         required: ["name"],
       },
-      run: async ({ name }) => app.scheduler.remove(name),
+      run: async (args) => app.scheduler.remove(String(args["name"])),
     });
 }

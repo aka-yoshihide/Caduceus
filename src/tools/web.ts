@@ -1,8 +1,11 @@
 // Web tools. Search goes through DuckDuckGo's HTML endpoint (no API key); url
 // fetch strips markup and caps output. Both respect the web config switches.
+import type { App } from "../types.js";
+import type { ToolRegistry } from "./registry.js";
+
 const UA = "Mozilla/5.0 (compatible; Caduceus/0.1; +https://github.com/aka-yoshihide/Caduceus)";
 
-const ENTITIES = {
+const ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",
   gt: ">",
@@ -11,11 +14,11 @@ const ENTITIES = {
   apos: "'",
   nbsp: " ",
   "#x27": "'",
-  "#x2F": "/",
+  "#x2f": "/",
 };
 
-function decodeEntities(s) {
-  return s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, code) => {
+function decodeEntities(s: string): string {
+  return s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, code: string) => {
     const key = code.toLowerCase();
     if (ENTITIES[key] !== undefined) return ENTITIES[key];
     if (key.startsWith("#x")) return String.fromCodePoint(parseInt(key.slice(2), 16));
@@ -24,7 +27,7 @@ function decodeEntities(s) {
   });
 }
 
-export function htmlToText(html) {
+export function htmlToText(html: string): string {
   return decodeEntities(
     html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -39,7 +42,7 @@ export function htmlToText(html) {
     .trim();
 }
 
-function decodeHref(href) {
+function decodeHref(href: string): string {
   // DDG wraps links as //duckduckgo.com/l/?uddg=<encoded>. Unwrap.
   try {
     if (href.includes("uddg=")) {
@@ -53,14 +56,14 @@ function decodeHref(href) {
   return href.startsWith("//") ? `https:${href}` : href;
 }
 
-export function parseDuckDuckGo(html, count) {
-  const results = [];
+export function parseDuckDuckGo(html: string, count: number): { title: string; url: string; snippet: string }[] {
+  const results: { title: string; url: string; snippet: string }[] = [];
   const linkRe = /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  const anchors = [];
+  const anchors: { href: string; title: string }[] = [];
+  let m: RegExpExecArray | null;
   while ((m = linkRe.exec(html)) !== null) anchors.push({ href: m[1], title: m[2] });
   const snippetRe = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
-  const snippets = [];
+  const snippets: string[] = [];
   while ((m = snippetRe.exec(html)) !== null) snippets.push(htmlToText(m[1]));
 
   for (let i = 0; i < anchors.length && results.length < count; i++) {
@@ -72,7 +75,7 @@ export function parseDuckDuckGo(html, count) {
   return results;
 }
 
-async function ddgSearch(query, count) {
+async function ddgSearch(query: string, count: number): Promise<{ results: { title: string; url: string; snippet: string }[]; note?: string }> {
   const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
   const res = await fetch(url, {
     headers: { "user-agent": UA, accept: "text/html" },
@@ -90,7 +93,7 @@ async function ddgSearch(query, count) {
   return { results };
 }
 
-export function registerWebTools(registry, app) {
+export function registerWebTools(registry: ToolRegistry, app: App): void {
   registry
     .define("web_search", {
       description: "Search the web and return the top results with title, url, and snippet.",
@@ -102,10 +105,10 @@ export function registerWebTools(registry, app) {
         },
         required: ["query"],
       },
-      run: async ({ query, count = 5 }) => {
+      run: async (args) => {
         const cfg = app.config.web;
         if (!cfg?.enabled || !cfg?.search?.enabled) throw new Error("web search is disabled in settings");
-        return ddgSearch(String(query), Math.min(10, Math.max(1, Number(count) || 5)));
+        return ddgSearch(String(args["query"]), Math.min(10, Math.max(1, Number(args["count"]) || 5)));
       },
     })
     .define("fetch_url", {
@@ -118,13 +121,13 @@ export function registerWebTools(registry, app) {
         },
         required: ["url"],
       },
-      run: async ({ url, maxChars = 8000 }) => {
+      run: async (args) => {
         if (!app.config.web?.enabled) throw new Error("web tools are disabled in settings");
-        let parsed;
+        let parsed: URL;
         try {
-          parsed = new URL(String(url));
+          parsed = new URL(String(args["url"]));
         } catch {
-          throw new Error(`invalid url: ${url}`);
+          throw new Error(`invalid url: ${args["url"]}`);
         }
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("only http(s) urls are allowed");
         const res = await fetch(parsed, {
@@ -133,7 +136,7 @@ export function registerWebTools(registry, app) {
         });
         const type = res.headers.get("content-type") || "";
         const raw = await res.text();
-        const limit = Math.min(50000, Math.max(200, Number(maxChars) || 8000));
+        const limit = Math.min(50000, Math.max(200, Number(args["maxChars"]) || 8000));
         const text = type.includes("html") ? htmlToText(raw) : raw;
         return {
           url: res.url,

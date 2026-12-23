@@ -5,11 +5,66 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "n
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export function resolveHome(override) {
+export interface RetryOptions {
+  baseMs?: number;
+  maxMs?: number;
+}
+
+export interface ProviderConfig {
+  type?: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  timeoutMs?: number;
+  temperature?: number;
+}
+
+export interface McpServerConfig {
+  enabled?: boolean;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+}
+
+export interface CaduceusConfig {
+  token: string;
+  provider: {
+    active: string;
+    policy: "rotate" | "never-stop";
+    order: string[];
+    retry: RetryOptions;
+    providers: Record<string, ProviderConfig>;
+  };
+  bot: {
+    prefix: string;
+    respondToMention: boolean;
+    respondToDMs: boolean;
+    replyInThreads: boolean;
+  };
+  autonomy: {
+    enabled: boolean;
+    tickSeconds: number;
+    maxStepsPerMessage: number;
+    historyLimit: number;
+  };
+  profiles: {
+    enabled: boolean;
+    maxActive: number;
+    maxCallsPerMinute: number;
+  };
+  web: {
+    enabled: boolean;
+    search: { enabled: boolean };
+  };
+  mcp: { servers: Record<string, McpServerConfig> };
+}
+
+export function resolveHome(override?: string): string {
   return override || process.env.CADUCEUS_HOME || join(homedir(), ".caduceus");
 }
 
-export function defaultConfig() {
+export function defaultConfig(): CaduceusConfig {
   return {
     token: "",
     provider: {
@@ -77,31 +132,33 @@ export function defaultConfig() {
   };
 }
 
-const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
-export function deepMerge(base, over) {
-  if (!isObj(over)) return over === undefined ? base : over;
-  const out = { ...base };
+export function deepMerge<T>(base: T, over: unknown): T {
+  if (!isObj(over)) return (over === undefined ? base : over) as T;
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [k, v] of Object.entries(over)) {
-    out[k] = isObj(v) && isObj(base?.[k]) ? deepMerge(base[k], v) : v;
+    const b = (base as Record<string, unknown>)?.[k];
+    out[k] = isObj(v) && isObj(b) ? deepMerge(b, v) : v;
   }
-  return out;
+  return out as T;
 }
 
-export function configPath(home) {
+export function configPath(home: string): string {
   return join(home, "config.json");
 }
 
-export function loadConfig(home) {
+export function loadConfig(home: string): CaduceusConfig {
   const file = configPath(home);
-  let raw = {};
+  let raw: unknown = {};
   if (existsSync(file)) {
     raw = JSON.parse(readFileSync(file, "utf8"));
   }
   return deepMerge(defaultConfig(), raw);
 }
 
-export function saveConfig(home, config) {
+export function saveConfig(home: string, config: CaduceusConfig): void {
   mkdirSync(home, { recursive: true });
   const file = configPath(home);
   writeFileSync(file, JSON.stringify(config, null, 2), { mode: 0o600 });
@@ -113,50 +170,56 @@ export function saveConfig(home, config) {
   }
 }
 
-export function has(path, obj = {}) {
-  let cur = obj;
-  for (const key of path.split(".")) {
-    if (!isObj(cur) || !(key in cur)) return false;
-    cur = cur[key];
-  }
-  return true;
+export function getPath(obj: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((cur, key) => {
+    if (cur === null || cur === undefined) return undefined;
+    return (cur as Record<string, unknown>)[key];
+  }, obj);
 }
 
-export function getPath(obj, path) {
-  return path.split(".").reduce((cur, key) => (cur == null ? undefined : cur[key]), obj);
-}
-
-export function setPath(obj, path, value) {
+export function setPath(obj: Record<string, unknown>, path: string, value: unknown): void {
   const keys = path.split(".");
   let cur = obj;
   for (let i = 0; i < keys.length - 1; i++) {
     if (!isObj(cur[keys[i]])) cur[keys[i]] = {};
-    cur = cur[keys[i]];
+    cur = cur[keys[i]] as Record<string, unknown>;
   }
   cur[keys[keys.length - 1]] = value;
 }
 
+const envKeyFor = (name: string) => `${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+const envUrlFor = (name: string) => `${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_BASE_URL`;
+
 // Resolve the runnable provider settings, letting env vars override file values.
-export function resolveProvider(config, name = config.provider.active) {
-  const p = config.provider.providers?.[name];
+export function resolveProvider(config: CaduceusConfig, name?: string): ResolvedProvider | null {
+  const providerName = name ?? config.provider.active;
+  const p = config.provider.providers?.[providerName];
   if (!p) return null;
-  const envKey = process.env[`${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`];
-  const envUrl = process.env[`${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_BASE_URL`];
   return {
-    name,
+    name: providerName,
     type: p.type || "openai-compat",
-    baseUrl: (envUrl || p.baseUrl || "").replace(/\/+$/, ""),
-    apiKey: envKey || p.apiKey || "",
+    baseUrl: (process.env[envUrlFor(providerName)] || p.baseUrl || "").replace(/\/+$/, ""),
+    apiKey: process.env[envKeyFor(providerName)] || p.apiKey || "",
     model: p.model || "",
     timeoutMs: Number(p.timeoutMs) || 120000,
     temperature: p.temperature,
   };
 }
 
-export function redact(value) {
+export interface ResolvedProvider {
+  name: string;
+  type: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  timeoutMs: number;
+  temperature?: number;
+}
+
+export function redact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redact);
   if (!isObj(value)) return value;
-  const out = {};
+  const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
     if (/^(token|apiKey|api_key|secret)$/i.test(k) && typeof v === "string") {
       out[k] = v ? `••••${v.slice(-4)}` : "";

@@ -1,16 +1,45 @@
 // One wire format covers every provider we ship a preset for: the OpenAI
-// /chat/completions shape. Ollama, OpenRouter, Omniroute, OpenAI all speak it.
+// /chat/completions shape. Ollama, OpenRouter, Omnirroute, OpenAI all speak it.
+import type { ResolvedProvider } from "../config.js";
+
 export class ProviderError extends Error {
-  constructor(code, message, meta = {}) {
+  code: string;
+  status: number | null;
+  retryable: boolean;
+  retryAfterMs: number | null;
+
+  constructor(code: string, message: string, meta: { status?: number; retryable?: boolean; retryAfterMs?: number | null } = {}) {
     super(message);
     this.name = "ProviderError";
     this.code = code;
     this.status = meta.status ?? null;
     this.retryable = meta.retryable ?? false;
+    this.retryAfterMs = meta.retryAfterMs ?? null;
   }
 }
 
-export async function chatCompletion(provider, { messages, tools, temperature } = {}) {
+export interface ToolCall {
+  id?: string;
+  type?: string;
+  function: { name: string; arguments: string };
+}
+
+export interface ChatMessage {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+}
+
+export interface ToolSpec {
+  type: "function";
+  function: { name: string; description: string; parameters: Record<string, unknown> };
+}
+
+export async function chatCompletion(
+  provider: ResolvedProvider,
+  { messages, tools, temperature }: { messages: ChatMessage[]; tools?: ToolSpec[]; temperature?: number } = { messages: [] },
+): Promise<{ message: ChatMessage; usage: unknown }> {
   if (!provider.baseUrl) {
     throw new ProviderError(
       "base_url_missing",
@@ -22,16 +51,15 @@ export async function chatCompletion(provider, { messages, tools, temperature } 
     throw new ProviderError("model_missing", `provider "${provider.name}" has no model configured`, { retryable: false });
   }
 
-  const body = { model: provider.model, messages };
+  const body: Record<string, unknown> = { model: provider.model, messages };
   if (tools?.length) {
     body.tools = tools;
     body.tool_choice = "auto";
   }
-  if (typeof (temperature ?? provider.temperature) === "number") {
-    body.temperature = temperature ?? provider.temperature;
-  }
+  const temp = temperature ?? provider.temperature;
+  if (typeof temp === "number") body.temperature = temp;
 
-  let res;
+  let res: Response;
   try {
     res = await fetch(`${provider.baseUrl}/chat/completions`, {
       method: "POST",
@@ -47,11 +75,11 @@ export async function chatCompletion(provider, { messages, tools, temperature } 
     });
   } catch (err) {
     // Network error or timeout: always worth retrying.
-    throw new ProviderError("network", `${provider.name}: ${err?.message ?? "network error"}`, { retryable: true });
+    throw new ProviderError("network", `${provider.name}: ${(err as Error)?.message ?? "network error"}`, { retryable: true });
   }
 
   const text = await res.text();
-  let data = null;
+  let data: Record<string, any> | null = null;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
@@ -59,7 +87,7 @@ export async function chatCompletion(provider, { messages, tools, temperature } 
   }
 
   if (!res.ok) {
-    const detail =
+    const detail: string =
       data?.error?.message || data?.message || data?.error || text.slice(0, 300) || `HTTP ${res.status}`;
     const retryAfter = parseRetryAfter(res.headers);
     const code =
@@ -72,10 +100,10 @@ export async function chatCompletion(provider, { messages, tools, temperature } 
             : res.status >= 500
               ? "server_error"
               : "bad_request";
-    throw new ProviderError(code, `${provider.name}: ${detail}`, {
+    throw new ProviderError(code, `${provider.name}: ${String(detail)}`, {
       status: res.status,
       retryable: res.status === 429 || res.status >= 500 || res.status === 408,
-      retryAfter,
+      retryAfterMs: retryAfter,
     });
   }
 
@@ -95,7 +123,7 @@ export async function chatCompletion(provider, { messages, tools, temperature } 
   return { message, usage: data?.usage ?? null };
 }
 
-function parseRetryAfter(headers) {
+function parseRetryAfter(headers: Headers): number | null {
   const raw = headers.get("retry-after");
   if (!raw) return null;
   const secs = Number(raw);

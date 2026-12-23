@@ -1,7 +1,7 @@
 {
   "name": "caduceus",
   "version": "0.1.0",
-  "description": "Configurable Discord bot: model-driven server actions, self-editing sandboxed profiles, provider routing, schedules, MCP tools.",
+  "description": "Configurable Discord bot with self-editing sandboxed profiles, model-driven server actions, provider routing, schedules, and MCP tools.",
   "license": "MIT",
   "author": "aka-yoshihide",
   "repository": {
@@ -11,12 +11,11 @@
   "homepage": "https://github.com/aka-yoshihide/Caduceus#readme",
   "type": "module",
   "bin": {
-    "caduceus": "bin/caduceus.js"
+    "caduceus": "dist/bin/caduceus.js"
   },
-  "main": "src/app.js",
+  "main": "dist/src/app.js",
   "files": [
-    "bin",
-    "src",
+    "dist",
     "README.md",
     "LICENSE"
   ],
@@ -24,12 +23,20 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node bin/caduceus.js start",
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "start": "node dist/bin/caduceus.js start",
+    "pretest": "npm run build",
+    "test": "node dist/scripts/selftest.js",
     "check": "node scripts/check.js",
-    "test": "node scripts/selftest.js"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "discord.js": "^14.28.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^7.1.2"
   },
   "keywords": [
     "discord",
@@ -39,6 +46,7 @@
     "autonomous",
     "profiles",
     "sandbox",
-    "llm"
+    "llm",
+    "mcp"
   ]
 }

@@ -2,9 +2,11 @@
 // The token is never exposed, and only paths that make sense to change from
 // chat are writable. Provider edits take effect on the next model call since
 // the pool reads app.config directly.
-import { getPath, setPath, saveConfig, redact } from "../config.js";
+import { getPath, setPath, saveConfig, redact, type CaduceusConfig } from "../config.js";
+import type { App } from "../types.js";
+import type { ToolRegistry } from "./registry.js";
 
-const ALLOWED = [
+const ALLOWED: RegExp[] = [
   /^provider\.active$/,
   /^provider\.policy$/,
   /^provider\.order$/,
@@ -17,7 +19,7 @@ const ALLOWED = [
   /^mcp\.servers\.[a-zA-Z0-9_-]+\.(enabled|command|args|cwd|env)$/,
 ];
 
-function parseValue(raw) {
+function parseValue(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
   const trimmed = raw.trim();
   if (trimmed === "") return "";
@@ -28,11 +30,13 @@ function parseValue(raw) {
   }
 }
 
-export function registerSettingsTools(registry, app) {
-  const ensureAllowed = (path) => {
-    if (typeof path !== "string" || !path) throw new Error("path required");
-    if (/token$/i.test(path)) throw new Error("the discord token cannot be read or changed through tools");
-    if (!ALLOWED.some((re) => re.test(path))) throw new Error(`path not writable from chat: ${path}`);
+export function registerSettingsTools(registry: ToolRegistry, app: App): void {
+  const ensureAllowed = (path: unknown): string => {
+    const p = String(path ?? "");
+    if (!p) throw new Error("path required");
+    if (/token$/i.test(p)) throw new Error("the discord token cannot be read or changed through tools");
+    if (!ALLOWED.some((re) => re.test(p))) throw new Error(`path not writable from chat: ${p}`);
+    return p;
   };
 
   registry
@@ -43,7 +47,8 @@ export function registerSettingsTools(registry, app) {
         type: "object",
         properties: { path: { type: "string", description: "Optional dotted path; omit for the full config." } },
       },
-      run: async ({ path } = {}) => {
+      run: async (args) => {
+        const path = String(args["path"] ?? "");
         if (!path) return redact(app.config);
         if (String(path).startsWith("token") || /\.token$/i.test(String(path))) throw new Error("token is not readable");
         const value = getPath(app.config, path);
@@ -62,19 +67,21 @@ export function registerSettingsTools(registry, app) {
         },
         required: ["path", "value"],
       },
-      run: async ({ path, value }) => {
-        ensureAllowed(path);
-        const parsed = parseValue(value);
+      run: async (args) => {
+        const path = ensureAllowed(args["path"]);
+        const parsed = parseValue(args["value"]);
         // Guardrail: switching active provider to a name that doesn't exist
         // would silently kill model calls — reject with the available names.
         if (path === "provider.active") {
           const names = Object.keys(app.config.provider.providers || {});
-          if (!names.includes(parsed)) throw new Error(`unknown provider "${parsed}". Available: ${names.join(", ")}`);
+          if (!names.includes(parsed as string)) {
+            throw new Error(`unknown provider "${String(parsed)}". Available: ${names.join(", ")}`);
+          }
         }
-        if (path === "provider.policy" && !["rotate", "never-stop"].includes(parsed)) {
+        if (path === "provider.policy" && !["rotate", "never-stop"].includes(parsed as string)) {
           throw new Error("provider.policy must be 'rotate' or 'never-stop'");
         }
-        setPath(app.config, path, parsed);
+        setPath(app.config as unknown as Record<string, unknown>, path, parsed);
         saveConfig(app.home, app.config);
         app.onConfigChange?.(path);
         app.log.info(`settings_set ${path} = ${/apiKey$/i.test(path) ? "••••" : JSON.stringify(parsed)}`);
@@ -95,20 +102,20 @@ export function registerSettingsTools(registry, app) {
         },
         required: ["name", "baseUrl", "model"],
       },
-      run: async ({ name, baseUrl, apiKey, model, makeActive }) => {
-        const key = String(name).toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      run: async (args) => {
+        const key = String(args["name"]).toLowerCase().replace(/[^a-z0-9_-]/g, "");
         if (!key) throw new Error("invalid provider name");
         app.config.provider.providers[key] = {
           type: "openai-compat",
-          baseUrl: String(baseUrl).replace(/\/+$/, ""),
-          apiKey: apiKey ?? "",
-          model: String(model),
+          baseUrl: String(args["baseUrl"]).replace(/\/+$/, ""),
+          apiKey: String(args["apiKey"] ?? ""),
+          model: String(args["model"]),
           timeoutMs: 120000,
         };
         if (!app.config.provider.order.includes(key)) app.config.provider.order.push(key);
-        if (makeActive) app.config.provider.active = key;
+        if (args["makeActive"]) app.config.provider.active = key;
         saveConfig(app.home, app.config);
-        app.onConfigChange?.("provider.providers." + key);
+        app.onConfigChange?.(`provider.providers.${key}`);
         return { provider: key, active: app.config.provider.active };
       },
     });

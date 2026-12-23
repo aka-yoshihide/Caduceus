@@ -1,37 +1,50 @@
 // Discord tool surface. Every call goes through the live discord.js client so
 // permission errors, missing channels and rate limits surface as tool errors
 // the model can read and react to, instead of crashing the bot.
-import { ChannelType } from "discord.js";
+import {
+  ChannelType,
+  type Client,
+  type Guild,
+  type GuildMember,
+  type MessageManager,
+  type TextBasedChannel,
+} from "discord.js";
+import type { App } from "../types.js";
+import type { ToolRegistry } from "./registry.js";
 
-const S = (v) => (v === undefined || v === null ? "" : String(v));
+const S = (v: unknown): string => (v === undefined || v === null ? "" : String(v));
 
-export function registerDiscordTools(registry, app) {
-  const getClient = () => app.client;
+const str = (args: Record<string, unknown>, key: string): string => S(args[key]);
+const num = (args: Record<string, unknown>, key: string, fallback: number): number => {
+  const n = Number(args[key]);
+  return Number.isFinite(n) ? n : fallback;
+};
 
-  const needClient = () => {
-    const client = getClient();
+export function registerDiscordTools(registry: ToolRegistry, app: App): void {
+  const needClient = (): Client => {
+    const client = app.client;
     if (!client) throw new Error("discord client not ready");
     return client;
   };
 
-  const fetchGuild = async (guildId) => {
+  const fetchGuild = async (guildId: string): Promise<Guild> => {
     const client = needClient();
     const guild = await client.guilds.fetch(S(guildId));
     if (!guild) throw new Error(`guild not found: ${guildId}`);
     return guild;
   };
 
-  const fetchTextChannel = async (channelId) => {
+  const fetchTextChannel = async (channelId: string): Promise<TextBasedChannel & { messages: MessageManager }> => {
     const client = needClient();
     const channel = await client.channels.fetch(S(channelId));
     if (!channel) throw new Error(`channel not found: ${channelId}`);
-    if (!("messages" in channel) || typeof channel.send !== "function") {
+    if (!channel.isTextBased() || !("messages" in channel)) {
       throw new Error(`channel ${channelId} is not a text channel`);
     }
-    return channel;
+    return channel as TextBasedChannel & { messages: MessageManager };
   };
 
-  const fetchMember = async (guildId, userId) => {
+  const fetchMember = async (guildId: string, userId: string): Promise<GuildMember> => {
     const guild = await fetchGuild(guildId);
     return guild.members.fetch(S(userId));
   };
@@ -52,8 +65,8 @@ export function registerDiscordTools(registry, app) {
         properties: { guildId: { type: "string", description: "Server id." } },
         required: ["guildId"],
       },
-      run: async ({ guildId }) => {
-        const guild = await fetchGuild(guildId);
+      run: async (args) => {
+        const guild = await fetchGuild(str(args, "guildId"));
         return {
           id: guild.id,
           name: guild.name,
@@ -72,10 +85,11 @@ export function registerDiscordTools(registry, app) {
         type: "object",
         properties: { guildId: { type: "string", description: "Server id; optional." } },
       },
-      run: async ({ guildId }) => {
+      run: async (args) => {
         const client = needClient();
+        const guildId = str(args, "guildId");
         const guilds = guildId ? [await fetchGuild(guildId)] : [...client.guilds.cache.values()];
-        const out = [];
+        const out: unknown[] = [];
         for (const guild of guilds) {
           const channels = await guild.channels.fetch();
           for (const ch of channels.values()) {
@@ -86,7 +100,7 @@ export function registerDiscordTools(registry, app) {
               name: ch.name,
               type: ch.type,
               parentId: ch.parentId,
-              topic: "topic" in ch ? ch.topic ?? null : null,
+              topic: "topic" in ch ? ((ch as { topic?: string | null }).topic ?? null) : null,
             });
           }
         }
@@ -103,9 +117,10 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId"],
       },
-      run: async ({ channelId, limit = 20 }) => {
-        const channel = await fetchTextChannel(channelId);
-        const fetched = await channel.messages.fetch({ limit: Math.min(100, Math.max(1, Number(limit) || 20)) });
+      run: async (args) => {
+        const channel = await fetchTextChannel(str(args, "channelId"));
+        const limit = Math.min(100, Math.max(1, num(args, "limit", 20)));
+        const fetched = await channel.messages.fetch({ limit });
         return [...fetched.values()]
           .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
           .map((m) => ({
@@ -120,7 +135,7 @@ export function registerDiscordTools(registry, app) {
       },
     })
     .define("discord_send_message", {
-      description: "Send a message to a text channel. Skips content longer than 2000 chars — keep messages concise.",
+      description: "Send a message to a text channel. Content longer than 2000 chars is cut — keep messages concise.",
       parameters: {
         type: "object",
         properties: {
@@ -130,12 +145,16 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId", "content"],
       },
-      run: async ({ channelId, content, replyToMessageId }) => {
-        const channel = await fetchTextChannel(channelId);
-        const body = { content: S(content).slice(0, 2000), allowedMentions: { parse: [] } };
-        if (replyToMessageId) body.reply = { messageReference: S(replyToMessageId), failIfNotExists: false };
-        const sent = await channel.send(body);
-        return { id: sent.id, channelId: sent.channelId, content: sent.content };
+      run: async (args) => {
+        const channel = await fetchTextChannel(str(args, "channelId"));
+        const replyToMessageId = str(args, "replyToMessageId");
+        const body: Record<string, unknown> = {
+          content: S(args["content"]).slice(0, 2000),
+          allowedMentions: { parse: [] },
+        };
+        if (replyToMessageId) body.reply = { messageReference: replyToMessageId, failIfNotExists: false };
+        const sent = await (channel as unknown as { send: (body: unknown) => Promise<{ id: string; channel_id?: string; channelId?: string; content: string }> }).send(body);
+        return { id: sent.id, channelId: sent.channelId ?? sent.channel_id ?? null, content: sent.content };
       },
     })
     .define("discord_edit_message", {
@@ -149,11 +168,11 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId", "messageId", "content"],
       },
-      run: async ({ channelId, messageId, content }) => {
-        const channel = await fetchTextChannel(channelId);
-        const msg = await channel.messages.fetch(S(messageId));
+      run: async (args) => {
+        const channel = await fetchTextChannel(str(args, "channelId"));
+        const msg = await channel.messages.fetch(str(args, "messageId"));
         if (msg.author?.id !== needClient().user?.id) throw new Error("can only edit the bot's own messages");
-        const edited = await msg.edit(S(content).slice(0, 2000));
+        const edited = await msg.edit(S(args["content"]).slice(0, 2000));
         return { id: edited.id, content: edited.content };
       },
     })
@@ -168,10 +187,10 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId", "messageId"],
       },
-      run: async ({ channelId, messageId, reason }) => {
-        const channel = await fetchTextChannel(channelId);
-        const msg = await channel.messages.fetch(S(messageId));
-        await msg.delete(reason ? `[caduceus] ${reason}` : undefined);
+      run: async (args) => {
+        const channel = await fetchTextChannel(str(args, "channelId"));
+        const msg = await channel.messages.fetch(str(args, "messageId"));
+        await (msg as unknown as { delete: (reason?: string) => Promise<unknown> }).delete(str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : undefined);
         return { deleted: msg.id };
       },
     })
@@ -186,10 +205,10 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId", "messageId", "emoji"],
       },
-      run: async ({ channelId, messageId, emoji }) => {
-        const channel = await fetchTextChannel(channelId);
-        const msg = await channel.messages.fetch(S(messageId));
-        await msg.react(S(emoji));
+      run: async (args) => {
+        const channel = await fetchTextChannel(str(args, "channelId"));
+        const msg = await channel.messages.fetch(str(args, "messageId"));
+        await msg.react(str(args, "emoji"));
         return { reacted: true };
       },
     })
@@ -200,12 +219,19 @@ export function registerDiscordTools(registry, app) {
         properties: { guildId: { type: "string" } },
         required: ["guildId"],
       },
-      run: async ({ guildId }) => {
-        const guild = await fetchGuild(guildId);
+      run: async (args) => {
+        const guild = await fetchGuild(str(args, "guildId"));
         const roles = await guild.roles.fetch();
         return [...roles.values()]
           .sort((a, b) => b.position - a.position)
-          .map((r) => ({ id: r.id, name: r.name, color: r.hexColor, position: r.position, members: r.members?.size ?? 0, managed: r.managed }));
+          .map((r) => ({
+            id: r.id,
+            name: r.name,
+            color: r.hexColor,
+            position: r.position,
+            members: r.members?.size ?? 0,
+            managed: r.managed,
+          }));
       },
     })
     .define("discord_create_role", {
@@ -221,13 +247,13 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "name"],
       },
-      run: async ({ guildId, name, color, hoist, mentionable }) => {
-        const guild = await fetchGuild(guildId);
+      run: async (args) => {
+        const guild = await fetchGuild(str(args, "guildId"));
         const role = await guild.roles.create({
-          name: S(name),
-          color: color || undefined,
-          hoist: Boolean(hoist),
-          mentionable: Boolean(mentionable),
+          name: str(args, "name"),
+          color: (str(args, "color") || undefined) as never,
+          hoist: Boolean(args["hoist"]),
+          mentionable: Boolean(args["mentionable"]),
           reason: "[caduceus] create_role",
         });
         return { id: role.id, name: role.name };
@@ -245,9 +271,9 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "userId", "roleId"],
       },
-      run: async ({ guildId, userId, roleId, reason }) => {
-        const member = await fetchMember(guildId, userId);
-        await member.roles.add(S(roleId), reason ? `[caduceus] ${reason}` : undefined);
+      run: async (args) => {
+        const member = await fetchMember(str(args, "guildId"), str(args, "userId"));
+        await member.roles.add(str(args, "roleId"), str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : undefined);
         return { ok: true };
       },
     })
@@ -263,9 +289,9 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "userId", "roleId"],
       },
-      run: async ({ guildId, userId, roleId, reason }) => {
-        const member = await fetchMember(guildId, userId);
-        await member.roles.remove(S(roleId), reason ? `[caduceus] ${reason}` : undefined);
+      run: async (args) => {
+        const member = await fetchMember(str(args, "guildId"), str(args, "userId"));
+        await member.roles.remove(str(args, "roleId"), str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : undefined);
         return { ok: true };
       },
     })
@@ -279,9 +305,10 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId"],
       },
-      run: async ({ guildId, limit = 50 }) => {
-        const guild = await fetchGuild(guildId);
-        const members = await guild.members.fetch({ limit: Math.min(200, Math.max(1, Number(limit) || 50)) });
+      run: async (args) => {
+        const guild = await fetchGuild(str(args, "guildId"));
+        const limit = Math.min(200, Math.max(1, num(args, "limit", 50)));
+        const members = await guild.members.fetch({ limit });
         return [...members.values()].map((m) => ({
           id: m.id,
           username: m.user?.username,
@@ -299,8 +326,8 @@ export function registerDiscordTools(registry, app) {
         properties: { guildId: { type: "string" }, userId: { type: "string" } },
         required: ["guildId", "userId"],
       },
-      run: async ({ guildId, userId }) => {
-        const m = await fetchMember(guildId, userId);
+      run: async (args) => {
+        const m = await fetchMember(str(args, "guildId"), str(args, "userId"));
         return {
           id: m.id,
           username: m.user?.username,
@@ -325,11 +352,12 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "userId", "minutes"],
       },
-      run: async ({ guildId, userId, minutes, reason }) => {
-        const member = await fetchMember(guildId, userId);
-        const ms = Math.min(40320, Math.max(0, Number(minutes) || 0)) * 60_000;
-        await member.timeout(ms > 0 ? ms : null, reason ? `[caduceus] ${reason}` : undefined);
-        return { ok: true, minutes: ms / 60_000 };
+      run: async (args) => {
+        const member = await fetchMember(str(args, "guildId"), str(args, "userId"));
+        const minutes = Math.min(40320, Math.max(0, num(args, "minutes", 0)));
+        const ms = minutes * 60_000;
+        await member.timeout(ms > 0 ? ms : null, str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : undefined);
+        return { ok: true, minutes };
       },
     })
     .define("discord_kick_member", {
@@ -343,9 +371,9 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "userId"],
       },
-      run: async ({ guildId, userId, reason }) => {
-        const member = await fetchMember(guildId, userId);
-        await member.kick(reason ? `[caduceus] ${reason}` : undefined);
+      run: async (args) => {
+        const member = await fetchMember(str(args, "guildId"), str(args, "userId"));
+        await member.kick(str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : undefined);
         return { ok: true };
       },
     })
@@ -362,21 +390,21 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "name"],
       },
-      run: async ({ guildId, name, type = "text", topic, parentId }) => {
-        const guild = await fetchGuild(guildId);
-        const types = {
+      run: async (args) => {
+        const guild = await fetchGuild(str(args, "guildId"));
+        const types: Record<string, ChannelType> = {
           text: ChannelType.GuildText,
           voice: ChannelType.GuildVoice,
           category: ChannelType.GuildCategory,
           announcement: ChannelType.GuildAnnouncement,
         };
-        const ch = await guild.channels.create({
-          name: S(name),
-          type: types[type] ?? ChannelType.GuildText,
-          topic: topic || undefined,
-          parent: parentId || undefined,
+        const ch = (await guild.channels.create({
+          name: str(args, "name"),
+          type: (types[str(args, "type")] ?? ChannelType.GuildText) as never,
+          topic: str(args, "topic") || undefined,
+          parent: str(args, "parentId") || undefined,
           reason: "[caduceus] create_channel",
-        });
+        })) as { id: string; name: string; type: string };
         return { id: ch.id, name: ch.name, type: ch.type };
       },
     })
@@ -390,12 +418,12 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId"],
       },
-      run: async ({ channelId, reason }) => {
+      run: async (args) => {
         const client = needClient();
-        const ch = await client.channels.fetch(S(channelId));
-        if (!ch) throw new Error(`channel not found: ${channelId}`);
-        await ch.delete(reason ? `[caduceus] ${reason}` : undefined);
-        return { deleted: channelId };
+        const ch = await client.channels.fetch(str(args, "channelId"));
+        if (!ch) throw new Error(`channel not found: ${args["channelId"]}`);
+        await ch.delete(str(args, "reason") ? `[caduceus] ${str(args, "reason")}` : undefined);
+        return { deleted: str(args, "channelId") };
       },
     })
     .define("discord_rename_channel", {
@@ -409,15 +437,16 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["channelId"],
       },
-      run: async ({ channelId, name, topic }) => {
+      run: async (args) => {
         const client = needClient();
-        const ch = await client.channels.fetch(S(channelId));
-        if (!ch) throw new Error(`channel not found: ${channelId}`);
-        const patch = {};
-        if (name) patch.name = S(name);
-        if (topic !== undefined) patch.topic = topic;
-        const updated = await ch.edit(patch);
-        return { id: updated.id, name: updated.name, topic: updated.topic ?? null };
+        const ch = await client.channels.fetch(str(args, "channelId"));
+        if (!ch) throw new Error(`channel not found: ${args["channelId"]}`);
+        const patch: Record<string, unknown> = {};
+        const name = str(args, "name");
+        if (name) patch.name = name;
+        if (args["topic"] !== undefined) patch.topic = args["topic"];
+        const updated = await (ch as unknown as { edit: (patch: unknown) => Promise<{ id: string; name: string; topic?: string | null }> }).edit(patch);
+        return { id: updated.id, name: updated.name, topic: (updated as { topic?: string | null }).topic ?? null };
       },
     })
     .define("discord_send_dm", {
@@ -431,9 +460,9 @@ export function registerDiscordTools(registry, app) {
         },
         required: ["guildId", "userId", "content"],
       },
-      run: async ({ guildId, userId, content }) => {
-        const member = await fetchMember(guildId, userId);
-        const sent = await member.send({ content: S(content).slice(0, 2000), allowedMentions: { parse: [] } });
+      run: async (args) => {
+        const member = await fetchMember(str(args, "guildId"), str(args, "userId"));
+        const sent = await member.send({ content: S(args["content"]).slice(0, 2000), allowedMentions: { parse: [] } });
         return { id: sent.id };
       },
     });

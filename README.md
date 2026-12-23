@@ -23,7 +23,8 @@ caduceus start
 git clone https://github.com/aka-yoshihide/Caduceus.git
 cd Caduceus
 npm install
-npm link            # gives you the `caduceus` command (or run: node bin/caduceus.js)
+npm run build        # tsc → dist/
+npm link             # gives you the `caduceus` command (or run: node dist/bin/caduceus.js)
 caduceus start
 ```
 
@@ -75,31 +76,50 @@ Discord message ──► active profiles' onMessage handlers   (immediate)
 - `rotate` (default) — try the active provider; on failure cool it down and move through `provider.order`. When the whole ring is cooling down it sleeps until the earliest expiry and repeats. Rate limits, 5xx and network errors are handled inside the pool.
 - `never-stop` — stay on the active provider and retry forever with exponential backoff and jitter, including on 429. Switch live with `c!provider policy never-stop` or the `settings_set` tool.
 
-**Profiles.** A profile is a piece of JavaScript the bot can write, edit, merge, delete and activate from chat. On disk: `~/.caduceus/profiles/<name>/index.js`, `profile.json`, `state.json`. It runs in a fresh `node:vm` context with code generation disabled and no `process`, `require`, `import`, `fs` or `fetch`. Everything it can do arrives through one `ctx` argument:
+**Profiles.** A profile is a piece of JavaScript the bot can write, edit, merge, delete and activate from chat. On disk: `~/.caduceus/profiles/<name>/profile.json`, `index.js`, `state.json`. It runs in a fresh `node:vm` context with code generation disabled and no `process`, `require`, `import`, `fs` or `fetch`. Everything it can do arrives through one `ctx` argument:
 
 ```js
 // body of an async function (ctx) => { ... }
 ctx.onMessage(async (msg) => {
   // msg: { id, content, channelId, guildId, authorId, authorName, isBot, createdAt }
 });
-
-ctx.every(300, async () => {
-  // timer in seconds; cleared on deactivate
+ctx.onMessageUpdate(async (msg) => { /* same + previousContent */ });
+ctx.onMessageDelete(async (msg) => {});
+ctx.onReactionAdd(async (r) => {
+  // r: { messageId, channelId, guildId, messageAuthorId, userId, username, bot,
+  //      emoji, emojiName, emojiId, custom, animated }
 });
-
-ctx.onTick(async () => {
-  // runs on the autonomy cadence (autonomy.tickSeconds)
+ctx.onReactionRemove(async (r) => {});
+ctx.onMemberJoin(async (m) => {
+  // m: { id, username, displayName, bot, guildId, joinedAt, accountCreated, roles }
 });
+ctx.onMemberLeave(async (m) => {});
+ctx.onReady(async (info) => { /* info: { user, guilds, at } */ });
+ctx.onTick(async (info) => { /* autonomy.tickSeconds cadence */ });
 
-// Also on ctx:
-//   await ctx.tools.<anyTool>(args)   call any registered Caduceus tool
-//   ctx.state.get(key) / ctx.state.set(key, value)   persistent across restarts
+ctx.every(300, async () => { /* repeating timer, seconds; cleared on deactivate */ });
+ctx.after(5000, async () => { /* one-shot timer, milliseconds */ });
+await ctx.sleep(1000);      // tracked delay, ms
+
+// Tools & I/O:
+//   await ctx.tools.<anyTool>(args)   call any registered Caduceus tool (throws on error)
+//   await ctx.http.get/post/put/patch/del/fetch(url, options)
+//                                     sandboxed fetch: http(s) only, timeout + size cap,
+//                                     returns { status, headers, body, json?, truncated }
+//   await ctx.send(channelId, content, extra?)
+//   await ctx.reply(msg, content)
+//   ctx.discord.guild(id) / .channels(guildId) / .roles(guildId) / .members(guildId, limit?)
+//   ctx.discord.member(guildId, userId) / .messages(channelId, limit?)
+//   ctx.state.get(key) / .set(key, value) / .delete(key) / .keys() / .all() / .clear()
+//                                     persisted to disk, survives restarts
 //   await ctx.ask(prompt)             one-shot model call, returns text
 //   await ctx.agent(task)             sub-agent with every tool, returns final text
-//   ctx.log(...args)
+//   ctx.settings()                    redacted config snapshot
+//   ctx.uuid() / ctx.now() / ctx.random() / ctx.randomInt(min, max) / ctx.log(...args)
+//   ctx.profile                       { name, slug }
 ```
 
-Profiles are managed by tools: `profile_create`, `profile_update`, `profile_delete`, `profile_merge` (concatenates source profiles' code into a target), `profile_activate`, `profile_deactivate`, `profile_list`, `profile_get`, `profile_test`, `profile_template`. `persistent: true` re-activates a profile on every boot. Active profiles receive every non-bot message the bot can see; each profile filters what it cares about.
+Profiles are managed by tools: `profile_create`, `profile_update`, `profile_delete`, `profile_merge` (concatenates source profiles' code into a target), `profile_activate`, `profile_deactivate`, `profile_list`, `profile_get`, `profile_test`, `profile_template`. `persistent: true` re-activates a profile on every boot. Active profiles receive every non-bot message and gateway event the bot can see; each profile filters what it cares about. `profile_template` prints the full live surface.
 
 **Autonomy.** Two loops you configure:
 
@@ -223,7 +243,7 @@ Provider env overrides: `<PROVIDER>_BASE_URL` and `<PROVIDER>_API_KEY` (e.g. `OP
 
 The only requirement is the ordinary MIT one: redistributing the source (or a substantial portion of it) keeps the license notice. Running the bot does not.
 
-Caduceus acts with the permissions you grant its Discord role. `caduceus invite` uses Administrator for a one-step invite; remove permissions from the role or use `src/app.js`'s narrower `inviteUrl(id, { administrator: false })` if you want a minimal role. Actions the role cannot perform return tool errors the model reads and reports.
+Caduceus acts with the permissions you grant its Discord role. `caduceus invite` uses Administrator for a one-step invite; remove permissions from the role or use `src/app.ts`'s narrower `inviteUrl(id, { administrator: false })` if you want a minimal role. Actions the role cannot perform return tool errors the model reads and reports.
 
 ---
 
@@ -232,48 +252,51 @@ Caduceus acts with the permissions you grant its Discord role. `caduceus invite`
 Issues and pull requests are welcome.
 
 - Fork, branch, make the change, open a PR against `main`.
-- Run `npm run check` (syntax check) and `npm test` (offline self-test: mock provider, agent loop, sandbox, profiles, settings) before pushing.
-- Style: ESM, no build step, one dependency (`discord.js`), comments explain *why*.
-- New tools: register in `src/tools/`, write a description the model can act on, return JSON-serializable values, add a line to the README's tool table.
+- Run `npm run check` (`tsc --noEmit`) and `npm test` (builds, then offline self-test: mock provider, agent loop, sandbox, profiles, events, settings) before pushing.
+- Style: ESM, TypeScript strict, no build output committed (`dist/` is generated), one runtime dependency (`discord.js`), comments explain *why*.
+- New tools: register in `src/tools/*.ts`, write a description the model can act on, return JSON-serializable values, add a line to the README's tool table.
 - Provider behavior lives in `src/providers/`.
-- Discord actions live in `src/tools/discord.js` so the agent and profiles share one surface.
+- Discord actions live in `src/tools/discord.ts` so the agent and profiles share one surface.
 - Do not weaken the settings path allowlist or expose the token to tools.
 
 ---
 
 ## Building
 
-No compile step. Plain ES modules.
+TypeScript compiled with `tsc` to `dist/`. Node 20+.
 
 ```bash
 git clone https://github.com/aka-yoshihide/Caduceus.git
 cd Caduceus
 npm install
-npm link          # exposes the `caduceus` binary
-npm run check     # node --check across bin/, src/, scripts/
-npm test          # offline self-test
+npm run build     # tsc -p tsconfig.json → dist/
+npm run check     # tsc --noEmit
+npm test          # builds, then offline self-test
+npm link          # exposes the `caduceus` binary (dist/bin/caduceus.js)
 caduceus --help
 ```
 
-Without linking: `node bin/caduceus.js start`.
+Without linking: `node dist/bin/caduceus.js start`.
 
 Layout:
 
 ```
-bin/caduceus.js           entrypoint
-src/cli.js                CLI, token wizard, subcommands
-src/app.js                wiring: config, pool, registry, profiles, scheduler, MCP
-src/config.js             defaults, merge, redaction, env overrides
-src/agent/agent.js        tool-call loop + channel history
-src/agent/prompt.js       live system prompt (tools, profiles, config)
+bin/caduceus.ts           entrypoint
+src/cli.ts                CLI, token wizard, subcommands
+src/app.ts                wiring: config, pool, registry, profiles, scheduler, MCP, inviteUrl
+src/config.ts             defaults, merge, redaction, env overrides
+src/logger.ts             log levels + JSONL file sink
+src/types.ts              shared app/config types
+src/agent/agent.ts        tool-call loop + channel history
+src/agent/prompt.ts       live system prompt (tools, profiles, config)
 src/providers/            OpenAI-compatible client + rotate/never-stop pool
 src/tools/                registry + discord, web, settings, profiles, schedule
-src/profiles/             store, vm sandbox, runtime (activation, dispatch)
-src/mcp/client.js         stdio JSON-RPC MCP client + manager
-src/bot/bot.js            Discord message intake, built-in commands
-src/bot/scheduler.js      scheduled prompts
-scripts/check.js          syntax check
-scripts/selftest.js       offline test suite
+src/profiles/             store, vm sandbox, http, runtime (activation, events, dispatch)
+src/mcp/client.ts         stdio JSON-RPC MCP client + manager
+src/bot/bot.ts            Discord intake, built-in commands, event fan-out
+src/bot/scheduler.ts      scheduled prompts
+scripts/check.js          typecheck wrapper
+scripts/selftest.ts       offline test suite
 ```
 
 ---
