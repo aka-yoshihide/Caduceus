@@ -2,7 +2,7 @@
 
 A configurable Discord bot that the model can run and reconfigure itself.
 
-Caduceus gives a model a Discord server and a tool surface: it reads and sends messages, manages channels, roles and members, changes its own settings on request, routes between model providers, writes sandboxed JavaScript profiles that run inside the bot, schedules recurring prompts, searches the web, and calls any MCP server you connect. What it does with that is up to you — nothing is enabled by default beyond the bot answering when addressed and restoring profiles you marked persistent.
+Caduceus gives a model a Discord server and a tool surface: it reads and sends messages, manages channels, roles and members, changes its own settings on request, routes between model providers, writes sandboxed JavaScript profiles that run inside the bot, schedules recurring prompts, searches the web, and calls any MCP server you connect.
 
 ```bash
 caduceus start
@@ -303,4 +303,5 @@ scripts/selftest.ts       offline test suite
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 aka-yoshihide.
+MIT — [LICENSE](LICENSE)
+Copyright (c) 2026 Yoshihide
